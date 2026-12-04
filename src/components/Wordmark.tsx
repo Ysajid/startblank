@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchPublishedCount } from "../lib/documentsApi";
+import { Logo } from "./Logo";
 
 export function Wordmark() {
   const [count, setCount] = useState<number | null>(null);
@@ -16,7 +17,10 @@ export function Wordmark() {
 
   return (
     <div className="flex items-baseline gap-3">
-      <span className="font-write-serif text-[15px] italic text-[var(--fg)]">startblank</span>
+      <span className="flex items-baseline gap-1.5 text-[var(--fg)]">
+        <Logo className="h-[14px] w-auto shrink-0" />
+        <span className="font-write-serif text-[15px] italic">startblank</span>
+      </span>
       <span className="hidden font-write-serif text-[12px] text-[var(--fg-muted)] sm:inline">
         — it takes a human to think.
       </span>
