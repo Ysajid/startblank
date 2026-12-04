@@ -11,8 +11,36 @@ export interface Suggestion {
   reason: string;
 }
 
+// Token counts for one model call; a reply may make several.
+export interface Usage {
+  input: number; // uncached input
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export const NO_USAGE: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  };
+}
+
+// "12.3k" style, for the panel.
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+}
+
 export type AssistantEvent =
   | { type: "text"; text: string }
+  | ({ type: "usage" } & Usage)
   | { type: "tool"; label: string }
   | ({ type: "suggestion" } & Suggestion)
   | { type: "done"; messages: unknown[] }
@@ -20,7 +48,9 @@ export type AssistantEvent =
 
 export interface ChatTurn {
   text: string;
-  note?: { path: string; body: string };
+  // `base` is the version the assistant last saw in this chat, so only the
+  // changes reach the model.
+  note?: { path: string; body: string; base?: string };
   selection?: string;
   goal?: string;
   style?: string;

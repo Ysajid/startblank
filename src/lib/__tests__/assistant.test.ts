@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  noteDiff,
   runChat,
   systemPrompt,
   turnContent,
@@ -45,7 +46,7 @@ const store: VaultStore = {
 };
 
 // A scripted model: each call returns the next reply, recording what it saw.
-function script(...replies: { content: any[]; stop_reason: string }[]) {
+function script(...replies: { content: any[]; stop_reason: string; usage?: any }[]) {
   const seen: any[][] = [];
   const model: ModelTurn = async (messages, onText) => {
     seen.push(structuredClone(messages));
@@ -213,5 +214,65 @@ describe("assistant keys", () => {
 
   it("shows only the last four characters", () => {
     expect(keyHint(key)).toBe("…0123");
+  });
+
+  describe("note changes", () => {
+    const long = Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} about walking and cities.`).join("\n");
+
+    it("sends only the changed lines, with context and line numbers", () => {
+      const edited = long.replace("Paragraph 20 about", "Paragraph 20, rewritten, about");
+      const d = noteDiff(long, edited)!;
+      expect(d).toBe(
+        [
+          "@@ line 18 @@",
+          " Paragraph 18 about walking and cities.",
+          " Paragraph 19 about walking and cities.",
+          "-Paragraph 20 about walking and cities.",
+          "+Paragraph 20, rewritten, about walking and cities.",
+          " Paragraph 21 about walking and cities.",
+          " Paragraph 22 about walking and cities.",
+        ].join("\n")
+      );
+    });
+
+    it("keeps separate hunks for distant edits, and handles added and removed lines", () => {
+      const lines = long.split("\n");
+      const edited = ["New opening.", ...lines.slice(0, 30), ...lines.slice(31)].join("\n");
+      const d = noteDiff(long, edited)!;
+      expect(d.match(/^@@/gm)).toHaveLength(2);
+      expect(d).toContain("@@ line 1 @@\n+New opening.\n Paragraph 1");
+      expect(d).toContain("-Paragraph 31 about walking and cities.");
+    });
+
+    it("falls back to a full copy when most of the note changed", () => {
+      expect(noteDiff("one\ntwo", "three\nfour")).toBeNull();
+      expect(noteDiff(long, long)).toBeNull();
+    });
+
+    it("tags changes against the version the assistant saw", () => {
+      const edited = long.replace("Paragraph 5 about", "Paragraph 5, now longer, about");
+      const c = turnContent({ text: "And now?", note: { path: "W.md", body: edited, base: long } }, profile);
+      expect(c).toContain('<note-changes path="W.md">');
+      expect(c).toContain("+Paragraph 5, now longer, about walking and cities.");
+      expect(c).not.toContain("Paragraph 30");
+      // Without a base, or with a rewrite, the whole note goes.
+      expect(turnContent({ text: "x", note: { path: "W.md", body: edited } }, profile)).toContain('<note path="W.md">');
+      expect(turnContent({ text: "x", note: { path: "W.md", body: "fresh", base: long } }, profile)).toContain(
+        '<note path="W.md">\nfresh\n</note>'
+      );
+    });
+  });
+
+  it("reports token usage for each model call", async () => {
+    const usage = { input: 10, output: 5, cacheRead: 100, cacheWrite: 20 };
+    const { model } = script(
+      { content: [toolUse("t1", "read_note", { path: "Cities.md" })], stop_reason: "tool_use", usage },
+      { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", usage }
+    );
+    const events = await chat(model);
+    expect(events.filter((e) => e.type === "usage")).toEqual([
+      { type: "usage", ...usage },
+      { type: "usage", ...usage },
+    ]);
   });
 });

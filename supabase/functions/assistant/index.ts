@@ -16,7 +16,7 @@
 import Anthropic from "npm:@anthropic-ai/sdk@1.10.0";
 import { createClient, type User } from "npm:@supabase/supabase-js@2";
 import { storeFor } from "../_shared/vaultStore.ts";
-import { runChat, systemPrompt, TOOLS, type AssistantEvent, type Profile, type Turn } from "./assistant.ts";
+import { runChat, systemPrompt, TOOLS, type AssistantEvent, type Profile, type Turn, type Usage } from "./assistant.ts";
 import { KEY_PATTERN, keyHint, openKey, sealKey } from "./keys.ts";
 
 const MODEL = "claude-opus-5-5";
@@ -70,7 +70,8 @@ function parseTurn(value: unknown): Turn | null {
   if (t.note !== undefined) {
     const n = t.note as Record<string, unknown> | null;
     if (!n || typeof n.path !== "string" || typeof n.body !== "string") return null;
-    note = { path: n.path, body: n.body };
+    if (n.base !== undefined && typeof n.base !== "string") return null;
+    note = { path: n.path, body: n.body, base: n.base as string | undefined };
   }
   return { text: t.text, note, selection: optStr(t.selection), goal: optStr(t.goal), style: optStr(t.style) };
 }
@@ -156,7 +157,17 @@ async function chat(req: Request, user: User, body: Record<string, unknown>): Pr
               );
               s.on("text", onText);
               try {
-                return await s.finalMessage();
+                const message = await s.finalMessage();
+                const u = message.usage;
+                const usage: Usage = {
+                  input: u.input_tokens,
+                  output: u.output_tokens,
+                  cacheRead: u.cache_read_input_tokens ?? 0,
+                  cacheWrite: u.cache_creation_input_tokens ?? 0,
+                };
+                // Counts only, never content: for spotting where tokens go.
+                console.log(JSON.stringify({ event: "assistant_usage", user: user.id, model: message.model, ...usage }));
+                return { content: message.content, stop_reason: message.stop_reason, usage };
               } catch (e) {
                 // A tool input that couldn't be parsed, or a dropped
                 // connection: re-issue the turn. API errors go up.

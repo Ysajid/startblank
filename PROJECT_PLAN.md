@@ -66,7 +66,10 @@ it was written by hand, and pasted text stays visibly marked.
   there is no write tool. It reads other notes with the MCP server's read
   tools. Six built-in prompts plus the writer's own (`assistant_prompts`).
   Each user brings their own Anthropic key, stored encrypted
-  (`supabase/assistant.sql`). Chats live in memory, per note.
+  (`supabase/assistant.sql`). Chats live in memory, per note. Once the
+  assistant has seen a note, later edits reach it as a line diff, not a
+  fresh copy; the panel shows the tokens each chat has used, and the
+  function logs counts (never content) as `assistant_usage`.
 - **Search and backlinks run in the same database** as the notes (SQL
   functions in `vault.sql`), so they are never out of date: Postgres full-text search ('simple' config,
   multilingual, prefix matching while typing, title substrings) and a
@@ -85,7 +88,7 @@ it was written by hand, and pasted text stays visibly marked.
   their READMEs).
 
 Not yet: saved assistant chats, agent deletes/moves,
-semantic search and synced settings (planned below), per-user storage
+semantic search, synced settings and assistant summaries (planned below), per-user storage
 limits, account export/deletion, attachments/images, a size limit on the
 device copy.
 
@@ -137,6 +140,51 @@ user metadata.
   30s check / focus refresh as notes. Cached in the device copy so they
   apply offline.
 - **Guests:** synced like everyone else; deleted with the guest.
+
+### Plan: assistant token use
+
+Each person pays for the assistant with their own key, so it should send
+the model no more than an answer needs. Done so far: per-chat token counts
+in the panel and the function logs, and note edits sent as diffs. Next, in
+order:
+
+- **Note summaries, written by a model.** A `note_summaries` table
+  (`owner_id`, `path`, `summary`, `body_hash`, `body_chars`,
+  `updated_at`), owner-only by RLS. A cheap model (Haiku 5.5) writes a
+  few hundred words: what the note argues, its sections in order, where
+  it stops. Made lazily by the assistant function, on the user's key,
+  the first time a prompt needs it.
+- **Refreshed on change, never on a timer.** When a call needs the
+  summary and the note's hash differs from the stored one, measure the
+  change: a line diff (`noteDiff`) against the stored text and the share
+  of characters touched. Small edits (under ~15% of the note, and no
+  heading added, removed or renamed) keep the old summary for this call
+  and send it together with the diff. A significant change marks the
+  summary stale: this call still uses the old summary plus the changes,
+  and the *next* call that needs it rewrites it first. Keeping that
+  needs the text the summary was made from (`summarized_body`), or at
+  least its line hashes.
+- **Each prompt picks how much of the note it gets:** `full` for
+  Suggest changes and What's unclear? (suggestions quote the note
+  exactly), summary plus the last few paragraphs for What next?, summary
+  alone for Ask me questions, Challenge my argument and Connect to my
+  notes, and the selection plus its section when text is selected.
+  Custom prompts default to `full`, with a choice in the prompt editor;
+  questions typed in your own words start from the summary.
+- **The assistant fetches more when it needs it.** The app keeps sending
+  the full note to the function (that costs no tokens); a new
+  `read_open_note(section?)` tool hands the model the whole note or one
+  section from it. `read_note` on other notes returns their summary first
+  and the full text only when asked for.
+- **Model picked automatically per prompt.** The question prompts (Ask me
+  questions, What next?, Challenge my argument, Connect to my notes) run
+  on Sonnet 5.5 at low effort; suggestions and free questions stay on
+  Opus 5.5. No setting; the panel's token counts show the difference.
+- **Trim long chats in one go.** Past a size limit, replace old tool
+  results and superseded note copies in the history with short
+  placeholders, all at once, since each trim costs one cache rebuild.
+- **Check each step against the token counts** (`assistant_usage` in the
+  function logs) before moving to the next.
 
 The sections below are the original v1 plan; §3's "no accounts" and §6's
 "no user accounts" are superseded by the above.

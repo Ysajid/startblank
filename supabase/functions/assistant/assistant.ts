@@ -31,15 +31,26 @@ export interface Turn {
   text: string;
   // The open note, sent when it changed since the last message (unsaved
   // edits included), so the assistant always sees what's on screen.
-  note?: { path: string; body: string };
+  // `base` is the version the assistant last saw in this chat; when it's
+  // given, only the changes go to the model (see noteDiff).
+  note?: { path: string; body: string; base?: string };
   selection?: string;
   goal?: string;
   style?: string; // a style name from the profile
 }
 
+// Token counts for one model call, as Anthropic reports them.
+export interface Usage {
+  input: number; // uncached input
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 // What the app hears while the assistant works.
 export type AssistantEvent =
   | { type: "text"; text: string }
+  | ({ type: "usage" } & Usage)
   | { type: "tool"; label: string }
   | { type: "suggestion"; quote: string; suggestion: string; reason: string }
   | { type: "done"; messages: MessageParam[] }
@@ -49,7 +60,7 @@ export type AssistantEvent =
 export type ModelTurn = (
   messages: MessageParam[],
   onText: (text: string) => void
-) => Promise<{ content: ContentBlock[]; stop_reason: string | null }>;
+) => Promise<{ content: ContentBlock[]; stop_reason: string | null; usage?: Usage }>;
 
 export const MAX_STEPS = 10;
 export const MAX_NOTE_CHARS = 200_000;
@@ -100,7 +111,7 @@ Your job is to help the writer think and write better themselves — never to wr
 - Answer questions about the note or the vault plainly. Read other notes with the tools when that helps (search, backlinks, reading linked notes); say which notes you drew on.
 - Keep replies short and in the writer's language. Plain Markdown, no headings for short answers.
 
-The open note, the selected passage, the writer's goal and chosen style arrive tagged in their messages; the latest copy of the note is the one on screen.`;
+The open note, the selected passage, the writer's goal and chosen style arrive tagged in their messages. Once you've seen the note, later edits arrive as <note-changes> against the version you last saw; apply them in your head, and treat the result as what's on screen now.`;
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
@@ -124,11 +135,95 @@ export function systemPrompt(profile: Profile): string {
   return about.length > 0 ? `${ROLE}\n\n<writer>\n${about.join("\n\n")}\n</writer>` : ROLE;
 }
 
+// Line diffs are worth sending only while they're clearly smaller than the
+// note, and only computed for a bounded amount of changed text.
+const MAX_DIFF_CELLS = 4_000_000;
+const DIFF_CONTEXT = 2;
+
+// The changes from `base` to `body` as hunks of unchanged (" "), removed
+// ("-") and added ("+") lines, each headed with its line number in the new
+// version. Null when a full copy would be as cheap or the change is too
+// large to diff.
+export function noteDiff(base: string, body: string): string | null {
+  if (base === body) return null;
+  const a = base.split("\n");
+  const b = body.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  if (midA.length * midB.length > MAX_DIFF_CELLS) return null;
+
+  // Longest common subsequence over the changed middle.
+  const n = midA.length;
+  const m = midB.length;
+  const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      lcs[i][j] = midA[i] === midB[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  type Op = { kind: " " | "-" | "+"; text: string; line: number }; // line in the new version
+  const ops: Op[] = [];
+  for (let k = 0; k < start; k++) ops.push({ kind: " ", text: b[k], line: k + 1 });
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && midA[i] === midB[j]) {
+      ops.push({ kind: " ", text: midB[j], line: start + j + 1 });
+      i++;
+      j++;
+    } else if (i < n && (j === m || lcs[i + 1][j] >= lcs[i][j + 1])) {
+      ops.push({ kind: "-", text: midA[i], line: start + j + 1 });
+      i++;
+    } else {
+      ops.push({ kind: "+", text: midB[j], line: start + j + 1 });
+      j++;
+    }
+  }
+  for (let k = endB; k < b.length; k++) ops.push({ kind: " ", text: b[k], line: k + 1 });
+
+  // Keep changed lines and a little context around each run of them.
+  const keep = new Array<boolean>(ops.length).fill(false);
+  ops.forEach((op, k) => {
+    if (op.kind === " ") return;
+    for (let c = Math.max(0, k - DIFF_CONTEXT); c <= Math.min(ops.length - 1, k + DIFF_CONTEXT); c++) keep[c] = true;
+  });
+  const out: string[] = [];
+  let open = false;
+  ops.forEach((op, k) => {
+    if (!keep[k]) {
+      open = false;
+      return;
+    }
+    if (!open) out.push(`@@ line ${op.line} @@`);
+    open = true;
+    out.push(`${op.kind}${op.text}`);
+  });
+  const diff = out.join("\n");
+  return diff.length < body.length * 0.6 ? diff : null;
+}
+
+function noteContent(note: NonNullable<Turn["note"]>): string {
+  const path = escapeAttr(note.path);
+  if (note.base !== undefined && note.body.length <= MAX_NOTE_CHARS && note.base.length <= MAX_NOTE_CHARS) {
+    const diff = noteDiff(note.base, note.body);
+    if (diff !== null) {
+      return `<note-changes path="${path}">\nThe note changed since you last saw it. Lines starting with "-" were removed and "+" added; the others are unchanged context. Line numbers are in the current version.\n${diff}\n</note-changes>`;
+    }
+  }
+  return `<note path="${path}">\n${clip(note.body, MAX_NOTE_CHARS)}\n</note>`;
+}
+
 export function turnContent(turn: Turn, profile: Profile): string {
   const parts: string[] = [];
-  if (turn.note) {
-    parts.push(`<note path="${escapeAttr(turn.note.path)}">\n${clip(turn.note.body, MAX_NOTE_CHARS)}\n</note>`);
-  }
+  if (turn.note) parts.push(noteContent(turn.note));
   if (turn.selection?.trim()) parts.push(`<selection>\n${clip(turn.selection, 20_000)}\n</selection>`);
   if (turn.goal?.trim()) parts.push(`<goal>${clip(turn.goal.trim(), 1000)}</goal>`);
   if (turn.style) {
@@ -210,6 +305,7 @@ export async function runChat(opts: {
 
   for (let step = 0; step < MAX_STEPS; step++) {
     const message = await model([...opts.history, ...added], (text) => emit({ type: "text", text }));
+    if (message.usage) emit({ type: "usage", ...message.usage });
     added.push({ role: "assistant", content: message.content });
 
     if (message.stop_reason === "refusal") {

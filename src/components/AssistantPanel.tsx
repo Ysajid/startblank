@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import {
+  addUsage,
   BUILT_IN_PROMPTS,
   chat,
+  formatTokens,
+  NO_USAGE,
   getKeyHint,
   listPrompts,
   type AssistantEvent,
   type SavedPrompt,
   type Suggestion,
+  type Usage,
 } from "../lib/assistant";
 import type { WritingStyle } from "../lib/profile";
 import { renderMarkdown } from "../lib/wikilinks";
@@ -34,9 +38,11 @@ export interface Conversation {
   // changed.
   sentBody: string | null;
   goal: string;
+  // Tokens spent on this chat so far, stopped replies included.
+  usage: Usage;
 }
 
-const empty = (): Conversation => ({ history: [], items: [], sentBody: null, goal: "" });
+const empty = (): Conversation => ({ history: [], items: [], sentBody: null, goal: "", usage: NO_USAGE });
 
 function addEvent(parts: Part[], e: AssistantEvent): Part[] {
   if (e.type === "text") {
@@ -140,7 +146,7 @@ export function AssistantPanel({
     const c = convos[p] ?? empty();
     const turn = {
       text,
-      note: body !== c.sentBody ? { path: p, body } : undefined,
+      note: body !== c.sentBody ? { path: p, body, base: c.sentBody ?? undefined } : undefined,
       selection: selection || undefined,
       goal: c.goal.trim() || undefined,
       style: style || undefined,
@@ -174,6 +180,9 @@ export function AssistantPanel({
           if (e.type === "done") {
             finished = true;
             update(p, (c) => ({ ...c, history: [...c.history, ...e.messages], sentBody: body }));
+          } else if (e.type === "usage") {
+            const { type: _t, ...u } = e;
+            update(p, (c) => ({ ...c, usage: addUsage(c.usage ?? NO_USAGE, u) }));
           } else if (e.type === "error") {
             patchLast((item) => ({ ...item, error: e.message }));
           } else {
@@ -347,7 +356,18 @@ export function AssistantPanel({
                 </button>
               )}
             </div>
-            <span className="text-[10px] text-[var(--fg-muted)]">Uses your Anthropic key ({keyHint}).</span>
+            <span className="text-[10px] text-[var(--fg-muted)]">
+              Uses your Anthropic key ({keyHint}).
+              {convo.usage && convo.usage.input + convo.usage.cacheRead + convo.usage.cacheWrite > 0 ? (
+                <span
+                  title={`This chat so far: ${convo.usage.input.toLocaleString()} new input, ${convo.usage.cacheWrite.toLocaleString()} written to cache, ${convo.usage.cacheRead.toLocaleString()} read from cache (billed at a tenth), ${convo.usage.output.toLocaleString()} output tokens.`}
+                >
+                  {" "}
+                  This chat: {formatTokens(convo.usage.input + convo.usage.cacheWrite + convo.usage.cacheRead)} in (
+                  {formatTokens(convo.usage.cacheRead)} cached) · {formatTokens(convo.usage.output)} out.
+                </span>
+              ) : null}
+            </span>
           </div>
         </>
       )}
