@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Range } from "@codemirror/state";
+import { StateEffect, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
@@ -7,6 +7,11 @@ import type { SyntaxNode } from "@lezer/common";
 // will read. Markup (#, **, `, [[ ]], link targets, list dashes) is hidden
 // except where the cursor or selection is, so it can still be edited. No
 // text is ever rewritten — what's saved is exactly what was typed.
+
+// Dispatch when the vault's notes change (a rename, a new or deleted
+// note): links are redrawn, so one that now leads somewhere stops being
+// marked missing, and the other way round.
+export const linksChanged = StateEffect.define<null>();
 
 export interface LinkHandlers {
   exists: (target: string) => boolean;
@@ -263,6 +268,7 @@ export function livePreview(links: LinkHandlers) {
           update.selectionSet ||
           update.viewportChanged ||
           update.focusChanged ||
+          update.transactions.some((tr) => tr.effects.some((e) => e.is(linksChanged))) ||
           syntaxTree(update.startState) !== syntaxTree(update.state)
         ) {
           this.decorations = build(update.view, links);

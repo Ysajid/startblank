@@ -5,7 +5,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import { livePreview } from "../lib/editor/livePreview";
+import { linksChanged, livePreview } from "../lib/editor/livePreview";
 import { provenance, provenanceField, readProvenance } from "../lib/editor/provenance";
 import type { PasteRange } from "../lib/provenance";
 import type { Note } from "../lib/vaultSync";
@@ -57,6 +57,7 @@ export function NoteEditor({
   onChange: (body: string, stats: WritingStats, pasteRanges: PasteRange[]) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
   // The editor is built once; these always point at the latest props.
   const latest = useRef({ paths, onFollowLink, onChange });
   latest.current = { paths, onFollowLink, onChange };
@@ -90,6 +91,7 @@ export function NoteEditor({
         ],
       }),
     });
+    viewRef.current = view;
     view.focus();
     if (controlRef) {
       controlRef.current = {
@@ -119,11 +121,19 @@ export function NoteEditor({
     }
     return () => {
       if (controlRef) controlRef.current = null;
+      viewRef.current = null;
       view.destroy();
     };
     // Only on mount: afterwards the editor is the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Notes renamed, added or deleted: redraw which links lead somewhere.
+  // (Keyed on the paths themselves; the array is new on every keystroke.)
+  const pathKey = paths.join("\n");
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: linksChanged.of(null) });
+  }, [pathKey]);
 
   return <div ref={hostRef} className={`${FONT_CLASS[font]} note-editor${showPasted ? "" : " hide-pasted"}`} />;
 }
