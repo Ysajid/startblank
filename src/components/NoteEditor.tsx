@@ -10,6 +10,7 @@ import { provenance, provenanceField, readProvenance } from "../lib/editor/prove
 import type { PasteRange } from "../lib/provenance";
 import type { Note } from "../lib/vaultSync";
 import { resolveLink } from "../lib/wikilinks";
+import { findQuote } from "../lib/quote";
 import { FONT_CLASS } from "../fonts";
 import type { FontName, WritingStats } from "../types";
 
@@ -27,6 +28,11 @@ const markdownStyle = HighlightStyle.define([
 export interface EditorControl {
   // Puts the cursor at `pos` and scrolls it to the top (the table of contents).
   jumpTo: (pos: number) => void;
+  // The selected text, or "" (what the assistant should look at).
+  selection: () => string;
+  // Selects the first occurrence of `text` and scrolls to it (an assistant
+  // suggestion's passage). False if it isn't in the note any more.
+  reveal: (text: string) => boolean;
 }
 
 // The writing surface for one note: a live-preview Markdown editor that
@@ -94,6 +100,20 @@ export function NoteEditor({
             effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 32 }),
           });
           view.focus();
+        },
+        selection() {
+          const { from, to } = view.state.selection.main;
+          return view.state.sliceDoc(from, to);
+        },
+        reveal(text) {
+          const at = findQuote(view.state.doc.toString(), text);
+          if (!at) return false;
+          view.dispatch({
+            selection: { anchor: at.from, head: at.to },
+            effects: EditorView.scrollIntoView(at.from, { y: "center" }),
+          });
+          view.focus();
+          return true;
         },
       };
     }

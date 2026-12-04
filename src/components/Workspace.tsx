@@ -12,6 +12,8 @@ import { fetchBacklinks, searchNotes, type SearchHit } from "../lib/searchApi";
 import type { FontName, ThemeName } from "../types";
 import { FileTree } from "./FileTree";
 import { ProfilePage } from "./ProfilePage";
+import { AssistantPanel, type Conversation } from "./AssistantPanel";
+import { readProfile } from "../lib/profile";
 import type { EditorControl } from "./NoteEditor";
 import { FontSwitch } from "./FontSwitch";
 import { FONT_CLASS } from "../fonts";
@@ -84,6 +86,10 @@ export function Workspace({ session }: { session: Session }) {
   const [showPasted, setShowPasted] = useState(() => loadPrefs().showPasted);
   const [showToc, setShowToc] = useState(() => loadPrefs().showToc);
   const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= 1024);
+  // The right-hand panel shows Details or the assistant, not both.
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantChats, setAssistantChats] = useState<Record<string, Conversation>>({});
+  const styles = useMemo(() => readProfile(session.user).styles, [session.user]);
   const editorControl = useRef<EditorControl | null>(null);
   const articleRef = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -317,6 +323,9 @@ export function Workspace({ session }: { session: Session }) {
     } catch {
       if (!window.confirm("Some changes haven't reached the server yet. Sign out anyway and lose them?")) return;
     }
+    // Nothing of this account stays on the device.
+    await vault.forgetDevice();
+    localStorage.removeItem(lastNoteKey(userId));
     await supabase.auth.signOut();
   }
 
@@ -596,12 +605,26 @@ export function Workspace({ session }: { session: Session }) {
                   <button
                     type="button"
                     className={headerButton}
-                    onClick={() => setDetailsOpen((o) => !o)}
-                    aria-expanded={detailsOpen}
+                    onClick={() => {
+                      setDetailsOpen((o) => !o);
+                      setAssistantOpen(false);
+                    }}
+                    aria-expanded={detailsOpen && !assistantOpen}
                     title="Stats and contents"
                   >
                     Details
                   </button>
+                  {guest ? null : (
+                    <button
+                      type="button"
+                      className={headerButton}
+                      onClick={() => setAssistantOpen((o) => !o)}
+                      aria-expanded={assistantOpen}
+                      title="Questions and suggestions about this note"
+                    >
+                      Assist
+                    </button>
+                  )}
                   <button type="button" className={headerButton} onClick={() => setReading((r) => !r)}>
                     {reading ? "Write" : "Read"}
                   </button>
@@ -697,7 +720,20 @@ export function Workspace({ session }: { session: Session }) {
           )}
         </main>
 
-        {note && selected && detailsOpen ? (
+        {note && selected && assistantOpen && !guest ? (
+          <AssistantPanel
+            path={selected}
+            getBody={() => note.body}
+            paths={paths}
+            styles={styles}
+            editor={editorControl}
+            onOpenNote={followLink}
+            onOpenProfile={openProfile}
+            onClose={() => setAssistantOpen(false)}
+            convos={assistantChats}
+            setConvos={setAssistantChats}
+          />
+        ) : note && selected && detailsOpen ? (
           <aside className="fixed inset-y-0 right-0 z-10 flex w-[min(288px,100%)] flex-col overflow-auto border-l border-[var(--rule)] bg-[var(--surface)] lg:static lg:z-auto lg:w-64 lg:shrink-0">
             <div className="flex items-center justify-between border-b border-[var(--rule)] px-5 py-3 lg:hidden">
               <span className="font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]">Details</span>

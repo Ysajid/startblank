@@ -129,6 +129,21 @@ textarea:focus {
 }
 .note-preview img { max-width: 100%; }
 
+/* Assistant replies (src/components/AssistantPanel.tsx): the same Markdown,
+   sized for a side panel. */
+.note-preview.assistant-text {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.note-preview.assistant-text > * + * {
+  margin-top: 0.6em;
+}
+.note-preview.assistant-text h1,
+.note-preview.assistant-text h2,
+.note-preview.assistant-text h3 {
+  font-size: 1.05em;
+}
+
 /* Live-preview editor (src/lib/editor/livePreview.ts). Sizes match the
    reading view so switching between them doesn't jump. */
 .note-editor .cm-editor {

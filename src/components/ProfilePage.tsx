@@ -5,6 +5,8 @@ import { MAX_STYLES, readProfile, saveProfile, type Profile } from "../lib/profi
 import type { FontName, ThemeName } from "../types";
 import { FontSwitch } from "./FontSwitch";
 import { ThemeSwitch } from "./ThemeSwitch";
+import { AgentAccess } from "./AgentAccess";
+import { AssistantSettings } from "./AssistantSettings";
 
 const inputClass =
   "w-full border border-[var(--rule)] bg-transparent px-3 py-2 text-[14px] text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none";
@@ -213,6 +215,24 @@ export function ProfilePage({
           ) : null}
           {message ? <span className="text-[13px] text-[var(--fg-muted)]">{message}</span> : null}
         </div>
+
+        {guest ? null : (
+          <Section
+            title="Assistant"
+            hint="A thinking partner beside your notes: it reads them, asks questions and suggests changes, and never writes for you."
+          >
+            <AssistantSettings />
+          </Section>
+        )}
+
+        {guest ? null : (
+          <Section
+            title="Agent access"
+            hint="Let an AI agent read and write your notes over MCP. Each agent gets its own token; what it writes is marked as not written by you, and its edits are recorded under its name."
+          >
+            <AgentAccess />
+          </Section>
+        )}
 
         <Section title="Appearance" hint="Saved in this browser and applied right away.">
           <div className="flex flex-col gap-3">

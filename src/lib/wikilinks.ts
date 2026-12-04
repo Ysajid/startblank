@@ -1,7 +1,7 @@
 import { Marked, type TokenizerAndRendererExtension } from "marked";
 import DOMPurify from "dompurify";
 import { stripFrontmatter } from "./noteFile";
-import { noteTitle } from "./vaultSync";
+import { resolveLink } from "./relink";
 import { noteHash } from "./noteLink";
 
 // Obsidian-style links: [[Note]], [[Folder/Note]], [[Note|shown text]],
@@ -21,12 +21,7 @@ function stripCode(body: string): string {
   return body.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
 }
 
-export function resolveLink(target: string, paths: string[]): string | null {
-  const wanted = target.replace(/\.md$/i, "").toLowerCase();
-  const byPath = paths.find((p) => p.replace(/\.md$/i, "").toLowerCase() === wanted);
-  if (byPath) return byPath;
-  return paths.find((p) => noteTitle(p).toLowerCase() === wanted) ?? null;
-}
+export { resolveLink };
 
 function escapeHtml(text: string): string {
   return text

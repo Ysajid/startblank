@@ -2,12 +2,15 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { PasteRange } from "./provenance";
 import type { WritingStats } from "../types";
 import { loadNote, serializeRecord, type NoteContent } from "./noteFile";
+import { relinkNote } from "./relink";
+import { openVaultCache, type CachedNote, type VaultCache } from "./vaultCache";
 import {
   NoteChangedError,
   NotFoundError,
   createFolder,
   deleteFolder,
   deleteNotes,
+  fetchBacklinks,
   listVault,
   moveFolder,
   moveNote,
@@ -52,6 +55,7 @@ const SAVE_DELAY_MS = 800;
 const RETRY_DELAY_MS = 5000;
 const POLL_MS = 30_000;
 const DOWNLOAD_CONCURRENCY = 6;
+const PERSIST_DELAY_MS = 400;
 
 export const NOTE_EXT = ".md";
 
@@ -118,8 +122,41 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
   return results;
 }
 
+// The notes, remembering which paths changed since the on-device copy was
+// last written. Changes made in place (an entry's text or version) call
+// touch().
+class TrackedMap<V> extends Map<string, V> {
+  changed = new Set<string>();
+  set(key: string, value: V) {
+    this.changed?.add(key);
+    return super.set(key, value);
+  }
+  delete(key: string) {
+    this.changed.add(key);
+    return super.delete(key);
+  }
+  touch(key: string) {
+    this.changed.add(key);
+  }
+}
+
+function toCached(path: string, e: Entry): CachedNote {
+  return {
+    path,
+    body: e.body,
+    stats: e.stats,
+    pasteRanges: e.pasteRanges,
+    ...(e.imported ? { imported: true } : {}),
+    base: e.base,
+    recordBase: e.recordBase,
+    version: e.version,
+    dirty: e.dirty,
+    loaded: e.loaded,
+  };
+}
+
 export class VaultSync {
-  private entries = new Map<string, Entry>();
+  private entries = new TrackedMap<Entry>();
   private folders = new Set<string>();
   private versions: Record<string, number> = {};
   private queue: Promise<unknown> = Promise.resolve();
@@ -132,8 +169,11 @@ export class VaultSync {
   private loading: Promise<void> | null = null;
   private opening = new Map<string, Promise<void>>();
   private stopped = false;
+  private restored = false;
+  private persistTimer?: number;
+  private persistedFolders = "";
 
-  constructor() {
+  constructor(private cache: VaultCache | null = null) {
     this.snapshot = this.buildSnapshot();
   }
 
@@ -149,6 +189,62 @@ export class VaultSync {
   private emit() {
     this.snapshot = this.buildSnapshot();
     for (const listener of this.listeners) listener();
+    this.schedulePersist();
+  }
+
+  // ---- The copy on this device ------------------------------------------------
+
+  // Shows the vault as this device last saw it, before asking the server.
+  // Edits that hadn't been saved are saved now.
+  private async restore() {
+    if (this.restored) return;
+    this.restored = true;
+    const cached = await this.cache?.load().catch(() => null);
+    if (!cached || this.entries.size > 0) return;
+    for (const { path, ...entry } of cached.notes) this.entries.set(path, entry);
+    this.folders = new Set(cached.folders);
+    this.persistedFolders = JSON.stringify([...this.folders].sort());
+    this.entries.changed.clear();
+    this.loaded = true;
+    for (const [path, entry] of this.entries) if (entry.dirty) this.scheduleSave(path, 0);
+    this.emit();
+  }
+
+  private schedulePersist() {
+    if (!this.cache || !this.restored || this.persistTimer !== undefined) return;
+    this.persistTimer = window.setTimeout(() => this.persist(), PERSIST_DELAY_MS);
+  }
+
+  // Writes what changed since last time. Best effort: the server has
+  // everything that was saved, so a failed write only costs speed.
+  persist() {
+    window.clearTimeout(this.persistTimer);
+    this.persistTimer = undefined;
+    if (!this.cache || !this.restored) return Promise.resolve();
+    const put: CachedNote[] = [];
+    const remove: string[] = [];
+    for (const path of this.entries.changed) {
+      const entry = this.entries.get(path);
+      if (entry) put.push(toCached(path, entry));
+      else remove.push(path);
+    }
+    this.entries.changed.clear();
+    const folders = JSON.stringify([...this.folders].sort());
+    const foldersChanged = folders !== this.persistedFolders;
+    this.persistedFolders = folders;
+    if (put.length === 0 && remove.length === 0 && !foldersChanged) return Promise.resolve();
+    return this.cache
+      .write({ put, remove, ...(foldersChanged ? { folders: [...this.folders] } : {}) })
+      .catch(() => undefined);
+  }
+
+  // Signing out: nothing of this account stays on the device.
+  async forgetDevice() {
+    this.stopped = true;
+    const cache = this.cache;
+    this.cache = null;
+    window.clearTimeout(this.persistTimer);
+    await cache?.clear();
   }
 
   private buildSnapshot(): VaultSnapshot {
@@ -208,12 +304,16 @@ export class VaultSync {
   start() {
     this.stopped = false;
     if (!this.loading) {
-      this.loading = this.enqueue(async () => {
-        await this.pull();
-        this.loaded = true;
-      }).catch(() => {
-        this.loading = null; // let a later start() try again
-      });
+      this.loading = this.restore()
+        .then(() =>
+          this.enqueue(async () => {
+            await this.pull();
+            this.loaded = true;
+          })
+        )
+        .catch(() => {
+          this.loading = null; // let a later start() try again
+        });
     }
     return this.loading;
   }
@@ -253,7 +353,10 @@ export class VaultSync {
     for (const [path, version] of remote) {
       const entry = this.entries.get(path);
       if (!entry) this.entries.set(path, stub(version));
-      else if (!entry.loaded) entry.version = version;
+      else if (!entry.loaded && entry.version !== version) {
+        entry.version = version;
+        this.entries.touch(path);
+      }
     }
 
     const changed = [...remote].filter(([path, version]) => {
@@ -271,10 +374,17 @@ export class VaultSync {
       const stored = fetched[i];
       const entry = this.entries.get(path)!;
       if (!stored) return;
+      this.entries.touch(path);
       if (stored.body === entry.base && stored.record === entry.recordBase) {
         entry.version = stored.version; // nothing new for us
       } else if (!entry.dirty) {
         this.replaceFromServer(path, stored);
+      } else if (stored.body === entry.body) {
+        // Our unsaved text reached the server another way (another tab
+        // saving the same edits): adopt it; our next save adds our record.
+        entry.base = stored.body;
+        entry.recordBase = stored.record;
+        entry.version = stored.version;
       } else if (stored.body !== entry.base) {
         this.keepBoth(path, stored);
       } else {
@@ -290,6 +400,7 @@ export class VaultSync {
       if (entry.dirty) {
         // Deleted elsewhere while being edited here: the edits win, so
         // treat it as a brand-new note on the next save.
+        this.entries.touch(path);
         entry.base = null;
         entry.recordBase = null;
         entry.version = null;
@@ -360,6 +471,7 @@ export class VaultSync {
     const entry = this.entries.get(path);
     if (!entry || !entry.dirty) return;
     window.clearTimeout(entry.timer);
+    this.entries.touch(path);
     const body = entry.body;
     const record = serializeRecord(entry);
 
@@ -379,8 +491,9 @@ export class VaultSync {
         // Deleted elsewhere: our edits win; save it as a new note.
         entry.base = entry.recordBase = null;
         entry.version = null;
-      } else if (stored.body === entry.base) {
-        // Same text (only the record moved on): save again on top of it.
+      } else if (stored.body === entry.base || stored.body === entry.body) {
+        // Same text as ours or as our starting point (only the record moved
+        // on): save again on top of it.
         entry.version = stored.version;
         entry.recordBase = stored.record;
       } else {
@@ -391,6 +504,7 @@ export class VaultSync {
       return;
     }
     // Typing that happened while the save was in flight still needs saving.
+    this.entries.touch(path);
     entry.dirty = serializeRecord(entry) !== record;
     if (entry.dirty) this.scheduleSave(path);
   }
@@ -429,6 +543,7 @@ export class VaultSync {
     entry.stats = { ...stats };
     entry.pasteRanges = pasteRanges;
     entry.dirty = true;
+    this.entries.touch(path);
     this.scheduleSave(path);
     this.emit();
   }
@@ -463,8 +578,63 @@ export class VaultSync {
     return this.enqueue(async () => {
       if (from === to) return;
       if (this.entries.has(to)) throw new Error("A note with that name already exists.");
+      const before = [...this.entries.keys()];
       await this.moveOne(from, to);
+      await this.relink(new Map([[from, to]]), before);
     });
+  }
+
+  // After a rename, rewrites [[links]] that pointed at the renamed notes,
+  // in every note that has them, and saves those notes. The rename itself
+  // has already happened; if some links can't be updated, it says so
+  // rather than failing the rename.
+  private async relink(moves: Map<string, string>, oldPaths: string[]) {
+    const newPaths = [...this.entries.keys()];
+    const candidates = new Set<string>();
+    let missed = false;
+
+    // Notes on this device, including edits not saved yet…
+    for (const [path, entry] of this.entries) if (entry.loaded) candidates.add(path);
+    // …and, from the server, the notes that link to a renamed one.
+    const linking = await mapLimit([...moves.keys()], DOWNLOAD_CONCURRENCY, (from) =>
+      fetchBacklinks(from).catch(() => {
+        missed = true;
+        return [] as string[];
+      })
+    );
+    for (const path of linking.flat()) if (this.entries.has(path)) candidates.add(path);
+
+    for (const path of candidates) {
+      let entry = this.entries.get(path);
+      if (!entry) continue;
+      if (!entry.loaded) {
+        try {
+          entry = this.build(path, await readNote(path));
+          this.entries.set(path, entry);
+        } catch (e) {
+          if (!(e instanceof NotFoundError)) missed = true;
+          continue;
+        }
+      }
+      const next = relinkNote(entry, moves, oldPaths, newPaths);
+      if (!next) continue;
+      entry.body = next.body;
+      entry.stats = next.stats;
+      entry.pasteRanges = next.pasteRanges;
+      entry.dirty = true;
+      this.entries.touch(path);
+      // The text changed under an open editor: have it reload.
+      this.versions[path] = (this.versions[path] ?? 0) + 1;
+      try {
+        await this.flush(path);
+      } catch {
+        this.scheduleSave(path, RETRY_DELAY_MS); // kept locally; saved once it can be
+      }
+    }
+
+    if (missed) {
+      this.notice = "Renamed, but some notes that link to it couldn't be updated.";
+    }
   }
 
   private async moveOne(from: string, to: string) {
@@ -498,7 +668,8 @@ export class VaultSync {
   renameFolder(from: string, to: string) {
     return this.enqueue(async () => {
       if (this.pathExists(to)) throw new Error("Something with that name already exists.");
-      const inside = [...this.entries.keys()].filter((p) => isUnder(p, from));
+      const before = [...this.entries.keys()];
+      const inside = before.filter((p) => isUnder(p, from));
       for (const path of inside) {
         const entry = this.entries.get(path)!;
         if (entry.dirty && onServer(entry)) await this.flush(path);
@@ -522,6 +693,7 @@ export class VaultSync {
           this.folders.add(`${to}${folder.slice(from.length)}`);
         }
       }
+      await this.relink(new Map(inside.map((p) => [p, `${to}${p.slice(from.length)}`])), before);
     });
   }
 
@@ -541,12 +713,13 @@ export class VaultSync {
 
   stop() {
     this.stopped = true;
+    void this.persist();
   }
 }
 
 export function useVault(userId: string) {
   // A fresh vault per account; the server works out whose from the token.
-  const vault = useMemo(() => new VaultSync(), [userId]);
+  const vault = useMemo(() => new VaultSync(openVaultCache(userId)), [userId]);
   const snapshot = useSyncExternalStore(vault.subscribe, vault.getSnapshot);
 
   useEffect(() => {
@@ -556,9 +729,13 @@ export function useVault(userId: string) {
       if (document.visibilityState === "visible") vault.refresh();
     };
     const onHide = () => {
-      if (document.visibilityState === "hidden") vault.flushAll();
+      if (document.visibilityState === "hidden") {
+        vault.flushAll();
+        void vault.persist();
+      }
     };
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      void vault.persist();
       if (!vault.hasUnsavedChanges()) return;
       vault.flushAll();
       event.preventDefault();

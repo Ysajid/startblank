@@ -43,19 +43,100 @@ it was written by hand, and pasted text stays visibly marked.
   version they started from; if the note changed since, the server refuses
   the save and nothing is overwritten — the server's version keeps the
   name and the local one is saved as `Name (conflict <date>).md`.
+- **A copy on each device.** The vault (opened notes, the listing of the
+  rest, and edits not saved yet) is kept in IndexedDB per account
+  (`src/lib/vaultCache.ts`). The vault opens at once from it and works
+  offline; notes already opened aren't downloaded again unless their
+  version changed; edits made offline are saved when the app next reaches
+  the server, through the same versioned saves (so a note changed
+  elsewhere meanwhile becomes a conflict copy). Signing out deletes it.
+  Changes still arrive by the 30s check — no realtime push, by choice.
+- **Agents, over MCP.** `supabase/functions/vault-mcp` is an MCP server
+  (Supabase Edge Function). Users make a token per agent on their Profile
+  page (`supabase/agents.sql` keeps only its hash). Agents can list, read,
+  search, find backlinks and write notes; writes are version-checked like
+  the app's, recorded as `agent:<name>`, and leave the hand-writing record
+  alone, so the app marks agent text as not written by hand. No deleting
+  or moving by agents yet.
+- **An assistant that never writes.** The Assist panel beside a note is a
+  thinking partner (`supabase/functions/assistant`, Claude Opus 5.5): ask
+  about the note or the vault, get probing questions, or get suggestions
+  aimed at a goal and one of the writer's styles. Suggestions are cards
+  that point at a passage and describe a change; nothing is applied, and
+  there is no write tool. It reads other notes with the MCP server's read
+  tools. Five built-in prompts plus the writer's own (`assistant_prompts`).
+  Each user brings their own Anthropic key, stored encrypted
+  (`supabase/assistant.sql`). Chats live in memory, per note.
 - **Search and backlinks run in the same database** as the notes (SQL
   functions in `vault.sql`), so they are never out of date: Postgres full-text search ('simple' config,
   multilingual, prefix matching while typing, title substrings) and a
   `links` column for `[[link]]` targets.
-- **Setup:** run `supabase/schema.sql`, `supabase/accounts.sql`, then
-  `supabase/vault.sql` in the Supabase SQL editor. No server of our own.
+- **Renames keep links working.** Renaming a note or folder rewrites the
+  `[[links]]` that pointed at it, in the app (`src/lib/relink.ts`), not
+  the database: the server's backlinks find the linking notes, and the
+  app edits and saves them like any other change, so versions, conflict
+  copies and revisions apply as usual. Links keep their style (title or
+  path, alias, heading); the new text counts as pasted only where the old
+  text was.
+- **Setup:** run `supabase/schema.sql`, `supabase/accounts.sql`,
+  `supabase/vault.sql`, `supabase/guests.sql`, `supabase/agents.sql`,
+  then `supabase/assistant.sql` in the Supabase SQL editor, and deploy
+  `supabase/functions/vault-mcp` and `supabase/functions/assistant` (see
+  their READMEs).
 
-Not yet: an access layer for agents (an MCP server over the vault with
-per-user tokens, writing revisions as `agent:<name>`), semantic search
-(pgvector embeddings), per-user storage limits, account export/deletion,
-an on-device cache of opened notes (IndexedDB),
-realtime change push instead of the 30s list check, rewriting links when a
-note is renamed, attachments/images, settings synced through the vault.
+Not yet: saved assistant chats, agent deletes/moves,
+semantic search and synced settings (planned below), per-user storage
+limits, account export/deletion, attachments/images, a size limit on the
+device copy.
+
+### Plan: semantic search
+
+Find notes by meaning, not just words — for the app's search, a "related
+notes" list beside a note, and an MCP tool for agents.
+
+- **Storage:** pgvector in the same Supabase database. A `note_chunks`
+  table (`note_id`, `owner_id`, `chunk`, `content`, `embedding`,
+  `note_version`), owner-only by RLS like the notes. Notes are split by
+  heading/paragraph into ~500-token chunks so long notes match on the part
+  that's relevant.
+- **Embedding happens in the API layer, not on save:** an Edge Function
+  (`embed-notes`) run every minute by Supabase Cron picks notes whose
+  chunks are older than the note (`note_version < version`), re-chunks and
+  embeds them. That covers app saves, agent writes and imports alike,
+  never embeds on every autosave, and keeps the browser out of it.
+- **Model — needs your decision:** notes are multilingual (Bangla
+  included), so Supabase's built-in `gte-small` (free, runs in the
+  function, English-focused) is weak. Recommended: Voyage AI
+  (`voyage-3.5` / multilingual), which means note text goes to a third
+  party — say so in the app, and let users opt out per account.
+- **Querying:** a `semantic_search` path in the function (embed the query,
+  nearest chunks by cosine, one hit per note) merged with today's
+  full-text search by reciprocal-rank fusion, so exact words still win
+  when they match. Related notes = nearest neighbours of a note's own
+  chunks. MCP gets a `semantic_search` tool.
+- **Order:** chunks table + cron embedder → MCP tool (easy to try) →
+  app search merge → related-notes panel.
+
+### Plan: synced settings
+
+Today theme, font, pasted-text highlighting and the contents toggle are per
+browser (`localStorage`); name, bio and writing styles are in Supabase
+user metadata.
+
+- **Where:** a `user_settings` table (`owner_id` primary key, `settings`
+  jsonb, `updated_at`), owner-only by RLS. Not user metadata: metadata is
+  copied into every session token, so it grows every request and is
+  already carrying the writing styles. Move the profile into the same
+  table at the same time (read metadata once as a fallback, then drop it).
+- **Which settings sync:** theme, font, highlight pasted, contents panel,
+  and later AI preferences. Per-device ones stay local (sidebar widths,
+  last open note).
+- **Sync:** load with the vault listing; apply local values first so
+  nothing flickers; save debounced, last write wins per key (settings are
+  small and rarely edited on two devices at once). Picked up on the same
+  30s check / focus refresh as notes. Cached in the device copy so they
+  apply offline.
+- **Guests:** synced like everyone else; deleted with the guest.
 
 The sections below are the original v1 plan; §3's "no accounts" and §6's
 "no user accounts" are superseded by the above.

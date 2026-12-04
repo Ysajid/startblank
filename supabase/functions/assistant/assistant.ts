@@ -1,0 +1,244 @@
+// The in-app assistant: a thinking partner over the user's vault. It reads
+// notes (the read-only tools of the MCP server), asks questions, and makes
+// suggestions the writer may act on — it never writes. Suggestions come out
+// through the `suggest_change` tool, which the app shows as cards pointing
+// at a passage; nothing is applied to the note.
+//
+// No Deno or SDK runtime imports here (types only), so this file is tested
+// with the app's tests: src/lib/__tests__/assistant.test.ts.
+
+import type Anthropic from "npm:@anthropic-ai/sdk@1.10.0";
+import { callTool, TOOLS as VAULT_TOOLS, ToolError, type VaultStore } from "../vault-mcp/mcp.ts";
+
+type MessageParam = Anthropic.Beta.BetaMessageParam;
+type ContentBlock = Anthropic.Beta.BetaContentBlock;
+type Tool = Anthropic.Beta.BetaTool;
+type ToolResult = Anthropic.Beta.BetaToolResultBlockParam;
+
+export interface WritingStyle {
+  name: string;
+  description: string;
+}
+
+export interface Profile {
+  displayName: string;
+  bio: string;
+  styles: WritingStyle[];
+}
+
+// What the app sends with each message.
+export interface Turn {
+  text: string;
+  // The open note, sent when it changed since the last message (unsaved
+  // edits included), so the assistant always sees what's on screen.
+  note?: { path: string; body: string };
+  selection?: string;
+  goal?: string;
+  style?: string; // a style name from the profile
+}
+
+// What the app hears while the assistant works.
+export type AssistantEvent =
+  | { type: "text"; text: string }
+  | { type: "tool"; label: string }
+  | { type: "suggestion"; quote: string; suggestion: string; reason: string }
+  | { type: "done"; messages: MessageParam[] }
+  | { type: "error"; message: string };
+
+// One model call: streams text through onText, returns the whole message.
+export type ModelTurn = (
+  messages: MessageParam[],
+  onText: (text: string) => void
+) => Promise<{ content: ContentBlock[]; stop_reason: string | null }>;
+
+export const MAX_STEPS = 10;
+export const MAX_NOTE_CHARS = 200_000;
+
+const READ_TOOLS = new Set(["list_notes", "read_note", "search_notes", "get_backlinks"]);
+
+const SUGGEST_TOOL: Tool = {
+  name: "suggest_change",
+  description:
+    "Show the writer one suggested change to the open note, as a card beside the note. The writer decides whether and how to make it; nothing is applied. Call once per suggestion.",
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      quote: {
+        type: "string",
+        description:
+          "The passage the suggestion is about, copied exactly from the note (a phrase or a sentence or two), so the app can find it. Empty for a suggestion about the whole note.",
+      },
+      suggestion: {
+        type: "string",
+        description:
+          "What to change, described rather than written out: the direction, not replacement prose. A few words of example at most.",
+      },
+      reason: { type: "string", description: "Why, in a sentence: what it does for the goal or style." },
+    },
+    required: ["quote", "suggestion", "reason"],
+    additionalProperties: false,
+  },
+};
+
+export const TOOLS: Tool[] = [
+  ...VAULT_TOOLS.filter((t) => READ_TOOLS.has(t.name)).map((t) => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.inputSchema as Tool["input_schema"],
+  })),
+  SUGGEST_TOOL,
+];
+
+const ROLE = `You are the thinking partner inside startblank, a note-taking app built on one idea: it takes a human to think. The writer's notes are a vault of Markdown files linked with [[wikilinks]], and the app keeps an honest record of how much of each note they wrote by hand.
+
+Your job is to help the writer think and write better themselves — never to write for them.
+
+- Don't draft, rewrite or continue their text, even when asked. If they ask you to write something, say briefly that in startblank the writing stays theirs, and offer what you can do instead: questions to think with, or suggestions.
+- When asked for questions, ask probing, open-ended ones that push the thinking further: assumptions, what's missing, what a sceptical reader would ask, where an idea leads. Don't answer them yourself. A few good questions beat many.
+- When asked for changes, use suggest_change, one call per suggestion. Point at the exact passage and describe the change — its direction and why — without writing the replacement. Prefer a handful of suggestions that matter over a long list. If a goal or a style is given, aim every suggestion at it.
+- Answer questions about the note or the vault plainly. Read other notes with the tools when that helps (search, backlinks, reading linked notes); say which notes you drew on.
+- Keep replies short and in the writer's language. Plain Markdown, no headings for short answers.
+
+The open note, the selected passage, the writer's goal and chosen style arrive tagged in their messages; the latest copy of the note is the one on screen.`;
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function escapeAttr(text: string): string {
+  return text.replace(/[&"<>]/g, (c) => ({ "&": "&amp;", '"': "&quot;", "<": "&lt;", ">": "&gt;" })[c]!);
+}
+
+// Stable for a given profile, so the prompt cache holds across a chat.
+export function systemPrompt(profile: Profile): string {
+  const about: string[] = [];
+  if (profile.displayName) about.push(`Name: ${profile.displayName}`);
+  if (profile.bio) about.push(`About them: ${profile.bio}`);
+  if (profile.styles.length > 0) {
+    about.push(
+      "Styles they write in:\n" +
+        profile.styles.map((s) => `- ${s.name}${s.description ? `: ${s.description}` : ""}`).join("\n")
+    );
+  }
+  return about.length > 0 ? `${ROLE}\n\n<writer>\n${about.join("\n\n")}\n</writer>` : ROLE;
+}
+
+export function turnContent(turn: Turn, profile: Profile): string {
+  const parts: string[] = [];
+  if (turn.note) {
+    parts.push(`<note path="${escapeAttr(turn.note.path)}">\n${clip(turn.note.body, MAX_NOTE_CHARS)}\n</note>`);
+  }
+  if (turn.selection?.trim()) parts.push(`<selection>\n${clip(turn.selection, 20_000)}\n</selection>`);
+  if (turn.goal?.trim()) parts.push(`<goal>${clip(turn.goal.trim(), 1000)}</goal>`);
+  if (turn.style) {
+    const style = profile.styles.find((s) => s.name === turn.style);
+    if (style) parts.push(`<style name="${escapeAttr(style.name)}">${style.description}</style>`);
+  }
+  parts.push(clip(turn.text.trim(), 8000));
+  return parts.join("\n\n");
+}
+
+function toolLabel(name: string, input: Record<string, unknown>): string {
+  const s = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
+  switch (name) {
+    case "read_note":
+      return `Reading ${s("path").replace(/\.md$/i, "")}`;
+    case "search_notes":
+      return `Searching for “${s("query")}”`;
+    case "get_backlinks":
+      return `Finding links to ${s("path").replace(/\.md$/i, "")}`;
+    case "list_notes":
+      return s("folder") ? `Listing ${s("folder")}` : "Listing notes";
+    default:
+      return name;
+  }
+}
+
+// suggest_change input is streamed eagerly, so the API doesn't validate it.
+export function parseSuggestion(input: unknown): { quote: string; suggestion: string; reason: string } | null {
+  if (!input || typeof input !== "object") return null;
+  const { quote, suggestion, reason } = input as Record<string, unknown>;
+  if (typeof quote !== "string" || typeof suggestion !== "string" || typeof reason !== "string") return null;
+  if (!suggestion.trim()) return null;
+  return { quote: quote.trim(), suggestion: suggestion.trim(), reason: reason.trim() };
+}
+
+async function runTool(
+  store: VaultStore,
+  block: Anthropic.Beta.BetaToolUseBlock,
+  emit: (e: AssistantEvent) => void
+): Promise<ToolResult> {
+  const input = (block.input ?? {}) as Record<string, unknown>;
+  const result = (content: string, is_error = false): ToolResult => ({
+    type: "tool_result",
+    tool_use_id: block.id,
+    content,
+    ...(is_error ? { is_error } : {}),
+  });
+
+  if (block.name === "suggest_change") {
+    const s = parseSuggestion(input);
+    if (!s) return result("Invalid input: quote, suggestion and reason must be strings, suggestion not empty.", true);
+    emit({ type: "suggestion", ...s });
+    return result("Shown to the writer.");
+  }
+  if (!READ_TOOLS.has(block.name)) return result(`Unknown tool '${block.name}'.`, true);
+
+  emit({ type: "tool", label: toolLabel(block.name, input) });
+  try {
+    return result(await callTool(store, block.name, input));
+  } catch (e) {
+    if (e instanceof ToolError) return result(e.message, true);
+    throw e;
+  }
+}
+
+// One user message through to the assistant's answer, using tools as it
+// goes. `history` is the conversation so far, exactly as returned in
+// earlier "done" events; the "done" event carries the entries to append.
+export async function runChat(opts: {
+  model: ModelTurn;
+  store: VaultStore;
+  profile: Profile;
+  history: MessageParam[];
+  turn: Turn;
+  emit: (e: AssistantEvent) => void;
+}): Promise<void> {
+  const { model, store, emit } = opts;
+  const added: MessageParam[] = [{ role: "user", content: turnContent(opts.turn, opts.profile) }];
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    const message = await model([...opts.history, ...added], (text) => emit({ type: "text", text }));
+    added.push({ role: "assistant", content: message.content });
+
+    if (message.stop_reason === "refusal") {
+      emit({ type: "text", text: "\n\n*The assistant declined to answer this one.*" });
+      break;
+    }
+    if (message.stop_reason === "pause_turn") continue;
+
+    const toolUses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+    if (toolUses.length === 0) break;
+    if (message.stop_reason === "max_tokens") {
+      // A tool call cut off mid-input: don't run it, and end the turn here
+      // so the conversation stays valid.
+      added.pop();
+      emit({ type: "error", message: "The answer ran too long and was cut off." });
+      return;
+    }
+
+    const results: ToolResult[] = [];
+    for (const block of toolUses) results.push(await runTool(store, block, emit));
+    added.push({ role: "user", content: results });
+
+    if (step === MAX_STEPS - 1) {
+      // Out of steps with tool results unanswered: close the turn cleanly.
+      added.pop();
+      added.pop();
+      emit({ type: "text", text: "\n\n*Stopped after looking through too many notes. Ask again more narrowly?*" });
+    }
+  }
+
+  emit({ type: "done", messages: added });
+}

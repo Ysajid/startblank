@@ -11,12 +11,19 @@ export const counters = { reads: 0 };
 // Runs once just before the next save is applied, to simulate something
 // else writing in between.
 export const hooks: { beforeSave: null | (() => void) } = { beforeSave: null };
+// While true, every call fails as if the network were down.
+export const net = { offline: false };
+
+function online() {
+  if (net.offline) throw new Error("offline");
+}
 
 export function reset() {
   db.clear();
   folders.clear();
   counters.reads = 0;
   hooks.beforeSave = null;
+  net.offline = false;
 }
 
 // What an agent writing through the API does: change the text, leave the
@@ -29,6 +36,7 @@ export function agentWrite(path: string, body: string) {
 const under = (p: string, folder: string) => p.startsWith(`${folder}/`);
 
 export async function listVault() {
+  online();
   return {
     notes: [...db].map(([path, n]) => ({ path, version: n.version })),
     folders: [...folders],
@@ -36,6 +44,7 @@ export async function listVault() {
 }
 
 export async function readNote(path: string) {
+  online();
   counters.reads++;
   const note = db.get(path);
   if (!note) throw new NotFoundError(path);
@@ -43,6 +52,7 @@ export async function readNote(path: string) {
 }
 
 export async function saveNote(path: string, body: string, record: string | null, baseVersion: number | null) {
+  online();
   const hook = hooks.beforeSave;
   hooks.beforeSave = null;
   hook?.();
@@ -54,6 +64,7 @@ export async function saveNote(path: string, body: string, record: string | null
 }
 
 export async function moveNote(from: string, to: string) {
+  online();
   const note = db.get(from);
   if (!note) throw new NotFoundError(from);
   if (db.has(to)) throw new Error("exists");
@@ -95,6 +106,14 @@ export async function searchNotes() {
   return [];
 }
 
-export async function fetchBacklinks() {
-  return [];
+// Like note_backlinks() in vault.sql: notes whose [[links]] name the path
+// or the title, whether or not a note is there.
+export async function fetchBacklinks(path: string) {
+  online();
+  const { linkTargets } = await import("../wikilinks");
+  const noExt = (p: string) => p.replace(/\.md$/i, "").toLowerCase();
+  const wanted = [noExt(path), noExt(path.slice(path.lastIndexOf("/") + 1))];
+  return [...db]
+    .filter(([p, n]) => p !== path && linkTargets(n.body).some((t) => wanted.includes(noExt(t))))
+    .map(([p]) => p);
 }
