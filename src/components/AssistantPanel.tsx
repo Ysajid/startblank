@@ -11,6 +11,7 @@ import {
 import type { WritingStyle } from "../lib/profile";
 import { renderMarkdown } from "../lib/wikilinks";
 import type { EditorControl } from "./NoteEditor";
+import { BetaBadge } from "./BetaBadge";
 
 const smallButton =
   "font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-40";
@@ -198,7 +199,9 @@ export function AssistantPanel({
   return (
     <aside className="fixed inset-y-0 right-0 z-10 flex w-[min(360px,100%)] flex-col border-l border-[var(--rule)] bg-[var(--surface)] lg:static lg:z-auto lg:w-80 lg:shrink-0">
       <div className="flex items-center justify-between border-b border-[var(--rule)] px-4 py-3">
-        <span className="font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]">Assistant</span>
+        <span className="flex items-center gap-2 font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]">
+          Assistant <BetaBadge />
+        </span>
         <div className="flex items-center gap-4">
           {convo.items.length > 0 ? (
             <button

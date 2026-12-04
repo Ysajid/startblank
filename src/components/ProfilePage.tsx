@@ -7,6 +7,7 @@ import { FontSwitch } from "./FontSwitch";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { AgentAccess } from "./AgentAccess";
 import { AssistantSettings } from "./AssistantSettings";
+import { BetaBadge } from "./BetaBadge";
 
 const inputClass =
   "w-full border border-[var(--rule)] bg-transparent px-3 py-2 text-[14px] text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none";
@@ -14,10 +15,23 @@ const labelClass = "font-write-mono text-[11px] uppercase tracking-wide text-[va
 const smallButton =
   "font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-40";
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+function Section({
+  title,
+  hint,
+  beta,
+  children,
+}: {
+  title: string;
+  hint?: string;
+  beta?: boolean;
+  children: React.ReactNode;
+}) {
   return (
     <section className="border-t border-[var(--rule)] py-8">
-      <h2 className="font-write-typewriter text-xl text-[var(--fg)]">{title}</h2>
+      <h2 className="font-write-typewriter text-xl text-[var(--fg)]">
+        {title}
+        {beta ? <BetaBadge className="ml-2" /> : null}
+      </h2>
       {hint ? <p className="mt-2 text-[13px] leading-relaxed text-[var(--fg-muted)]">{hint}</p> : null}
       <div className="mt-6 flex flex-col gap-5">{children}</div>
     </section>
@@ -219,6 +233,7 @@ export function ProfilePage({
         {guest ? null : (
           <Section
             title="Assistant"
+            beta
             hint="A thinking partner beside your notes: it reads them, asks questions and suggests changes, and never writes for you."
           >
             <AssistantSettings />

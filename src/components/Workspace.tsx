@@ -13,6 +13,7 @@ import type { FontName, ThemeName } from "../types";
 import { FileTree } from "./FileTree";
 import { ProfilePage } from "./ProfilePage";
 import { AssistantPanel, type Conversation } from "./AssistantPanel";
+import { BetaBadge } from "./BetaBadge";
 import { readProfile } from "../lib/profile";
 import type { EditorControl } from "./NoteEditor";
 import { FontSwitch } from "./FontSwitch";
@@ -620,9 +621,9 @@ export function Workspace({ session }: { session: Session }) {
                       className={headerButton}
                       onClick={() => setAssistantOpen((o) => !o)}
                       aria-expanded={assistantOpen}
-                      title="Questions and suggestions about this note"
+                      title="Questions and suggestions about this note (beta)"
                     >
-                      Assist
+                      Assist <BetaBadge className="ml-0.5" />
                     </button>
                   )}
                   <button type="button" className={headerButton} onClick={() => setReading((r) => !r)}>
