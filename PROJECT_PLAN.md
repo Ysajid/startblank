@@ -64,7 +64,7 @@ it was written by hand, and pasted text stays visibly marked.
   aimed at a goal and one of the writer's styles. Suggestions are cards
   that point at a passage and describe a change; nothing is applied, and
   there is no write tool. It reads other notes with the MCP server's read
-  tools. Five built-in prompts plus the writer's own (`assistant_prompts`).
+  tools. Six built-in prompts plus the writer's own (`assistant_prompts`).
   Each user brings their own Anthropic key, stored encrypted
   (`supabase/assistant.sql`). Chats live in memory, per note.
 - **Search and backlinks run in the same database** as the notes (SQL

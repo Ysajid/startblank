@@ -47,6 +47,11 @@ export const BUILT_IN_PROMPTS: BuiltInPrompt[] = [
       "Ask me three to five probing, open-ended questions about this note that would push my thinking further. Don't answer them.",
   },
   {
+    name: "What next?",
+    prompt:
+      "I'm not sure what to write next. Read where this note stands and where it stops, and ask me two or three open questions that would help me find the next thing to write: a thread left hanging, a claim that needs grounding, a turn the piece hasn't taken yet. Don't propose the content or write any of it for me.",
+  },
+  {
     name: "Challenge my argument",
     prompt:
       "Find the weakest points in my argument: unstated assumptions, missing evidence, the strongest objection a sceptical reader would raise. Put them to me as questions.",
