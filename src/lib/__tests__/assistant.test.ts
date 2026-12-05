@@ -11,6 +11,7 @@ import {
   type Profile,
 } from "../../../supabase/functions/assistant/assistant";
 import { keyHint, openKey, sealKey } from "../../../supabase/functions/assistant/keys";
+import { DEFAULT_STYLES } from "../../../supabase/functions/assistant/styles";
 import type { VaultStore } from "../../../supabase/functions/vault-mcp/mcp";
 
 const profile: Profile = {
@@ -66,9 +67,9 @@ async function chat(model: ModelTurn, text = "Ask me questions", history: any[] 
 const toolUse = (id: string, name: string, input: unknown) => ({ type: "tool_use", id, name, input });
 
 describe("assistant", () => {
-  it("offers only read tools and suggestions, never a write", () => {
+  it("offers only read tools, suggestions and questions, never a write", () => {
     const names = TOOLS.map((t) => t.name).sort();
-    expect(names).toEqual(["get_backlinks", "list_notes", "read_note", "search_notes", "suggest_change"]);
+    expect(names).toEqual(["ask_question", "get_backlinks", "list_notes", "read_note", "search_notes", "suggest_change"]);
   });
 
   it("puts the writer's profile in the system prompt", () => {
@@ -94,8 +95,19 @@ describe("assistant", () => {
     expect(c).toContain("<goal>Persuade a sceptic</goal>");
     expect(c).toContain('<style name="Essay">Long sentences, first person.</style>');
     expect(c.endsWith("Suggest changes")).toBe(true);
-    // A style that isn't in the profile is ignored.
+    // A style that is neither in the profile nor a default is ignored.
     expect(turnContent({ text: "x", style: "Nope" }, profile)).toBe("x");
+  });
+
+  it("falls back to the default styles, which the writer's own override", () => {
+    const reporter = DEFAULT_STYLES.find((s) => s.name === "Reporter")!;
+    expect(turnContent({ text: "x", style: "Reporter" }, profile)).toContain(
+      `<style name="Reporter">${reporter.description}</style>`
+    );
+    const own: Profile = { ...profile, styles: [{ name: "Reporter", description: "Mine." }] };
+    expect(turnContent({ text: "x", style: "Reporter" }, own)).toContain('<style name="Reporter">Mine.</style>');
+    // The defaults don't go in the system prompt: they aren't the writer's.
+    expect(systemPrompt(profile)).not.toContain("Reporter");
   });
 
   it("streams a plain answer and returns the turn to append", async () => {
@@ -140,6 +152,26 @@ describe("assistant", () => {
     expect(results[0]).toMatchObject({ content: "Shown to the writer." });
     expect(results[1]).toMatchObject({ is_error: true });
     expect(writes).toEqual([]);
+  });
+
+  it("puts questions in the margin beside their passage", async () => {
+    const { model, seen } = script(
+      {
+        content: [
+          toolUse("q1", "ask_question", { quote: "Walking is thinking.", question: " Thinking about what? " }),
+          toolUse("q2", "ask_question", { quote: "x", question: "  " }),
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Two questions." }], stop_reason: "end_turn" }
+    );
+    const events = await chat(model, "Ask me questions");
+    expect(events.filter((e) => e.type === "question")).toEqual([
+      { type: "question", quote: "Walking is thinking.", question: "Thinking about what?" },
+    ]);
+    const results = seen[1][seen[1].length - 1].content;
+    expect(results[0]).toMatchObject({ content: "Shown to the writer." });
+    expect(results[1]).toMatchObject({ is_error: true });
   });
 
   it("refuses a write tool even if the model asks for one", async () => {

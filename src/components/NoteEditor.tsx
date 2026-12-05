@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
@@ -11,6 +11,10 @@ import type { PasteRange } from "../lib/provenance";
 import type { Note } from "../lib/vaultSync";
 import { resolveLink } from "../lib/wikilinks";
 import { findQuote } from "../lib/quote";
+import { commentRange, comments as commentMarks, setActiveComment, setAnchors } from "../lib/editor/comments";
+import { nudges, setNudge, type Nudge } from "../lib/editor/nudges";
+import type { MirrorComment } from "../lib/comments";
+import { CommentMargin } from "./CommentMargin";
 import { FONT_CLASS } from "../fonts";
 import type { FontName, WritingStats } from "../types";
 
@@ -33,6 +37,14 @@ export interface EditorControl {
   // Selects the first occurrence of `text` and scrolls to it (an assistant
   // suggestion's passage). False if it isn't in the note any more.
   reveal: (text: string) => boolean;
+  // Selects a margin comment's passage and scrolls to it. False if the
+  // passage isn't in the note any more.
+  selectComment: (id: string) => boolean;
+  // The cursor, the text before it and the whole text (what Ctrl+Space
+  // asks about).
+  cursor: () => { pos: number; before: string; body: string };
+  // Shows, updates or clears the questions under the cursor's line.
+  nudge: (nudge: Nudge | null) => void;
 }
 
 // The writing surface for one note: a live-preview Markdown editor that
@@ -47,6 +59,12 @@ export function NoteEditor({
   controlRef,
   onFollowLink,
   onChange,
+  comments = [],
+  activeComment = null,
+  wideMargin = false,
+  onActivateComment,
+  onDismissComment,
+  onReplyComment,
 }: {
   note: Note;
   font: FontName;
@@ -55,12 +73,32 @@ export function NoteEditor({
   controlRef?: MutableRefObject<EditorControl | null>;
   onFollowLink: (target: string) => void;
   onChange: (body: string, stats: WritingStats, pasteRanges: PasteRange[]) => void;
+  // Mirror's comments on this note, shown in the margin.
+  comments?: MirrorComment[];
+  activeComment?: string | null;
+  // Room for a column of comments to the right of the text.
+  wideMargin?: boolean;
+  onActivateComment?: (id: string | null) => void;
+  onDismissComment?: (id: string) => void;
+  onReplyComment?: (comment: MirrorComment) => void;
 }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
+  // Bumped (once a frame at most) when the text or its layout changes, so
+  // the margin lines its comments up again.
+  const [layoutKey, setLayoutKey] = useState(0);
+  const frame = useRef(0);
+  const relayout = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      setLayoutKey((k) => k + 1);
+    });
+  }, []);
   const viewRef = useRef<EditorView | null>(null);
   // The editor is built once; these always point at the latest props.
-  const latest = useRef({ paths, onFollowLink, onChange });
-  latest.current = { paths, onFollowLink, onChange };
+  const latest = useRef({ paths, onFollowLink, onChange, onActivateComment });
+  latest.current = { paths, onFollowLink, onChange, onActivateComment };
 
   useEffect(() => {
     const view = new EditorView({
@@ -83,7 +121,10 @@ export function NoteEditor({
           EditorView.lineWrapping,
           placeholder("Start writing. Link other notes with [[double brackets]]."),
           EditorView.contentAttributes.of({ spellcheck: "true", autocapitalize: "sentences", "aria-label": "Note" }),
+          commentMarks((id) => latest.current.onActivateComment?.(id)),
+          nudges(),
           EditorView.updateListener.of((update) => {
+            if (update.docChanged || update.geometryChanged || update.heightChanged) relayout();
             if (!update.docChanged) return;
             const { stats, pasteRanges } = readProvenance(update.state.field(provenanceField));
             latest.current.onChange(update.state.doc.toString(), stats, pasteRanges);
@@ -117,9 +158,28 @@ export function NoteEditor({
           view.focus();
           return true;
         },
+        selectComment(id) {
+          const range = commentRange(view.state, id);
+          if (!range) return false;
+          view.dispatch({
+            selection: { anchor: range.from, head: range.to },
+            effects: EditorView.scrollIntoView(range.from, { y: "center" }),
+          });
+          return true;
+        },
+        cursor() {
+          const pos = view.state.selection.main.head;
+          return { pos, before: view.state.sliceDoc(Math.max(0, pos - 1500), pos), body: view.state.doc.toString() };
+        },
+        nudge(nudge) {
+          view.dispatch({ effects: setNudge.of(nudge) });
+        },
       };
     }
+    window.addEventListener("resize", relayout);
     return () => {
+      window.removeEventListener("resize", relayout);
+      cancelAnimationFrame(frame.current);
       if (controlRef) controlRef.current = null;
       viewRef.current = null;
       view.destroy();
@@ -135,5 +195,42 @@ export function NoteEditor({
     viewRef.current?.dispatch({ effects: linksChanged.of(null) });
   }, [pathKey]);
 
-  return <div ref={hostRef} className={`${FONT_CLASS[font]} note-editor${showPasted ? "" : " hide-pasted"}`} />;
+  // Mirror's comments: which passages to mark, and which one is active.
+  const anchorKey = comments.map((c) => `${c.id}\u0000${c.quote}`).join("\n");
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: setAnchors.of(comments.map((c) => ({ id: c.id, quote: c.quote }))) });
+    relayout();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchorKey]);
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: setActiveComment.of(activeComment) });
+  }, [activeComment]);
+
+  const anchorTop = (id: string): number | null => {
+    const view = viewRef.current;
+    const wrap = wrapRef.current;
+    if (!view || !wrap) return null;
+    const range = commentRange(view.state, id);
+    if (!range) return null;
+    const top = view.coordsAtPos(range.from)?.top ?? view.documentTop + view.lineBlockAt(range.from).top;
+    return top - wrap.getBoundingClientRect().top;
+  };
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <div ref={hostRef} className={`${FONT_CLASS[font]} note-editor${showPasted ? "" : " hide-pasted"}`} />
+      {comments.length > 0 ? (
+        <CommentMargin
+          comments={comments}
+          active={activeComment}
+          wide={wideMargin}
+          layoutKey={layoutKey}
+          anchorTop={anchorTop}
+          onActivate={(id) => onActivateComment?.(id)}
+          onDismiss={(id) => onDismissComment?.(id)}
+          onReply={(c) => onReplyComment?.(c)}
+        />
+      ) : null}
+    </div>
+  );
 }

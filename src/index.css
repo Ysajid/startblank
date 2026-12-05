@@ -177,6 +177,43 @@ textarea:focus {
 .note-editor.hide-pasted .cm-pasted {
   background-color: transparent;
 }
+/* Mirror's margin comments (src/lib/editor/comments.ts): the passage each
+   is about, underlined; the active one tinted. */
+.note-editor .cm-comment {
+  text-decoration: underline dotted var(--fg-muted);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.note-editor .cm-comment-active {
+  text-decoration-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* Ctrl+Space questions under the cursor's line (src/lib/editor/nudges.ts):
+   muted, smaller, and plainly not part of the text. */
+.note-editor .cm-nudge {
+  position: relative;
+  margin: 0.25em 0 0.5em;
+  padding: 0.1em 2em 0.1em 0.75em;
+  border-left: 2px solid var(--rule);
+  font-size: 0.8em;
+  font-style: italic;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  user-select: none;
+}
+.note-editor .cm-nudge-close {
+  position: absolute;
+  top: 0.1em;
+  right: 0;
+  font-style: normal;
+  font-size: 0.85em;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.note-editor .cm-nudge-close:hover {
+  color: var(--fg);
+}
 .note-editor .cm-h1 { font-size: 1.6em; line-height: 1.3; }
 .note-editor .cm-h2 { font-size: 1.35em; line-height: 1.3; }
 .note-editor .cm-h3 { font-size: 1.15em; line-height: 1.35; }

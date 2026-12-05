@@ -14,7 +14,11 @@ import { FileTree } from "./FileTree";
 import { ProfilePage } from "./ProfilePage";
 import { AssistantPanel, type Conversation } from "./AssistantPanel";
 import { BetaBadge } from "./BetaBadge";
-import { readProfile } from "../lib/profile";
+import { MirrorLogo } from "./MirrorLogo";
+import { dropNoteStyles, moveNoteStyles, readNoteStyles, readProfile, saveNoteStyles, type NoteStyles } from "../lib/profile";
+import { chat, nudgePrompt } from "../lib/assistant";
+import { parseNudges } from "../lib/editor/nudges";
+import { shorten, type MirrorComment } from "../lib/comments";
 import type { EditorControl } from "./NoteEditor";
 import { FontSwitch } from "./FontSwitch";
 import { FONT_CLASS } from "../fonts";
@@ -56,6 +60,10 @@ function join(folder: string, name: string) {
   return folder ? `${folder}/${name}` : name;
 }
 
+// Width of the comment column beside the text, and the gap before it.
+const MARGIN = 264;
+const NO_COMMENTS: MirrorComment[] = [];
+
 export function Workspace({ session }: { session: Session }) {
   const userId = session.user.id;
   // Guests (anonymous sign-ins) keep their notes at the top level and can't
@@ -68,6 +76,8 @@ export function Workspace({ session }: { session: Session }) {
   const [selected, setSelected] = useState<string | null>(
     () => readNoteHash() ?? localStorage.getItem(lastNoteKey(userId))
   );
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
   const [reveal, setReveal] = useState<{ path: string } | null>(() => {
     const linked = readNoteHash();
     return linked ? { path: linked } : null;
@@ -89,8 +99,19 @@ export function Workspace({ session }: { session: Session }) {
   const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= 1024);
   // The right-hand panel shows Details or the assistant, not both.
   const [assistantOpen, setAssistantOpen] = useState(false);
+  // Mirror's margin comments, per note, for the session (like the chats).
+  const [comments, setComments] = useState<Record<string, MirrorComment[]>>({});
+  const [activeComment, setActiveComment] = useState<string | null>(null);
+  const [replyDraft, setReplyDraft] = useState<{ id: number; text: string } | null>(null);
+  // Room beside the text for a column of comments.
+  const mainRef = useRef<HTMLElement>(null);
+  const [mainWidth, setMainWidth] = useState(0);
+  const nudgeAbort = useRef<AbortController | null>(null);
   const [assistantChats, setAssistantChats] = useState<Record<string, Conversation>>({});
   const styles = useMemo(() => readProfile(session.user).styles, [session.user]);
+  const [noteStyles, setNoteStyles] = useState<NoteStyles>(() => readNoteStyles(session.user));
+  // The latest map, for changes made from async callbacks (renames).
+  const noteStylesRef = useRef(noteStyles);
   const editorControl = useRef<EditorControl | null>(null);
   const articleRef = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +122,10 @@ export function Workspace({ session }: { session: Session }) {
   const listed = selected ? notes[selected] : undefined;
   // Only an opened (downloaded) note can be shown or edited.
   const note = listed?.loaded ? listed : undefined;
+  const noteComments = (selected && comments[selected]) || NO_COMMENTS;
+  // The text keeps at least 480px; below that the comments show one at a
+  // time, as a card at the bottom of the screen.
+  const marginWide = mainWidth >= 480 + MARGIN + 48;
   const loaded = status !== "loading";
 
   useEffect(() => {
@@ -192,10 +217,94 @@ export function Workspace({ session }: { session: Session }) {
       } else if (mod && event.key.toLowerCase() === "e") {
         event.preventDefault();
         setReading((r) => !r);
+      } else if (event.ctrlKey && !event.metaKey && !event.altKey && event.code === "Space") {
+        // Ctrl, not Cmd: Cmd+Space is Spotlight on a Mac.
+        if (guest || !selectedRef.current) return;
+        event.preventDefault();
+        void askNudge();
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, [guest]);
+
+  // Ctrl+Space: Mirror's short questions to keep writing from the cursor,
+  // in muted text under the cursor's line. Uses refs only, so the keydown
+  // listener (set up once) always reaches the open note.
+  async function askNudge() {
+    const control = editorControl.current;
+    const path = selectedRef.current;
+    if (!control || !path) return;
+    nudgeAbort.current?.abort();
+    const controller = new AbortController();
+    nudgeAbort.current = controller;
+    const { pos, before, body } = control.cursor();
+    control.nudge({ pos, status: "loading" });
+    let text = "";
+    const asked: string[] = [];
+    let error: string | null = null;
+    try {
+      await chat(
+        [],
+        { text: nudgePrompt(before), note: { path, body } },
+        (e) => {
+          if (e.type === "text") text += e.text;
+          else if (e.type === "question") asked.push(e.question);
+          else if (e.type === "error") error = e.message;
+        },
+        controller.signal
+      );
+    } catch (e) {
+      error = e instanceof Error ? e.message : "Mirror couldn't answer.";
+    }
+    if (controller.signal.aborted || editorControl.current !== control) return;
+    if (nudgeAbort.current === controller) nudgeAbort.current = null;
+    const questions = asked.length > 0 ? asked.slice(0, 3) : parseNudges(text);
+    control.nudge(
+      error
+        ? { pos, status: "error", message: error }
+        : questions.length > 0
+          ? { pos, status: "ready", questions }
+          : { pos, status: "error", message: "Mirror had no questions here." }
+    );
+  }
+
+  function addComment(path: string, comment: MirrorComment) {
+    setComments((all) => ({ ...all, [path]: [...(all[path] ?? []), comment] }));
+  }
+
+  function dismissComment(id: string) {
+    setComments((all) => {
+      const next: Record<string, MirrorComment[]> = {};
+      for (const [p, list] of Object.entries(all)) next[p] = list.filter((c) => c.id !== id);
+      return next;
+    });
+    setActiveComment((a) => (a === id ? null : a));
+  }
+
+  // From the chat: show a comment beside its passage.
+  function showComment(id: string) {
+    setActiveComment(id);
+    editorControl.current?.selectComment(id);
+  }
+
+  // Reply to a comment in the chat, with its passage selected so Mirror
+  // sees what it was about.
+  function replyToComment(comment: MirrorComment) {
+    setActiveComment(comment.id);
+    editorControl.current?.selectComment(comment.id);
+    setDetailsOpen(false);
+    setAssistantOpen(true);
+    const kind = comment.kind === "question" ? "question" : "suggestion";
+    setReplyDraft({ id: Date.now(), text: `About your ${kind} “${shorten(comment.text, 60)}”: ` });
+  }
+
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const observer = new ResizeObserver(() => setMainWidth(main.clientWidth));
+    observer.observe(main);
+    return () => observer.disconnect();
   }, []);
 
   async function run(action: Promise<unknown>) {
@@ -207,16 +316,33 @@ export function Workspace({ session }: { session: Session }) {
     }
   }
 
+  // Each note's style is saved with the account; a rename or delete here
+  // takes it along (or away).
+  function changeNoteStyles(fn: (s: NoteStyles) => NoteStyles) {
+    const current = noteStylesRef.current;
+    const next = fn(current);
+    if (next === current) return;
+    noteStylesRef.current = next;
+    setNoteStyles(next);
+    saveNoteStyles(next).catch((e) => setError(e instanceof Error ? e.message : "Couldn't save the style."));
+  }
+
   function rename(path: string, kind: "note" | "folder") {
     const current = kind === "note" ? noteTitle(path) : path.slice(path.lastIndexOf("/") + 1);
     const name = cleanName(window.prompt(`Rename ${kind}`, current));
     if (!name || name === current) return;
     const target = join(parentOf(path), kind === "note" ? `${name}${NOTE_EXT}` : name);
     if (kind === "note") {
-      run(vault.renameNote(path, target).then(() => selected === path && setSelected(target)));
+      run(
+        vault.renameNote(path, target).then(() => {
+          changeNoteStyles((s) => moveNoteStyles(s, path, target));
+          if (selected === path) setSelected(target);
+        })
+      );
     } else {
       run(
         vault.renameFolder(path, target).then(() => {
+          changeNoteStyles((s) => moveNoteStyles(s, path, target));
           if (selected?.startsWith(`${path}/`)) setSelected(`${target}${selected.slice(path.length)}`);
         })
       );
@@ -226,7 +352,11 @@ export function Workspace({ session }: { session: Session }) {
   function remove(path: string, kind: "note" | "folder") {
     const label = kind === "note" ? `“${noteTitle(path)}”` : `the folder “${path}” and every note in it`;
     if (!window.confirm(`Delete ${label}? This cannot be undone.`)) return;
-    run(kind === "note" ? vault.deleteNote(path) : vault.deleteFolder(path));
+    run(
+      (kind === "note" ? vault.deleteNote(path) : vault.deleteFolder(path)).then(() =>
+        changeNoteStyles((s) => dropNoteStyles(s, path))
+      )
+    );
   }
 
   function newFolder() {
@@ -292,7 +422,13 @@ export function Workspace({ session }: { session: Session }) {
     const name = cleanName(value);
     if (!name || name === noteTitle(selected)) return;
     const target = join(parentOf(selected), `${name}${NOTE_EXT}`);
-    run(vault.renameNote(selected, target).then(() => setSelected(target)));
+    const from = selected;
+    run(
+      vault.renameNote(from, target).then(() => {
+        changeNoteStyles((s) => moveNoteStyles(s, from, target));
+        setSelected(target);
+      })
+    );
   }
 
   function followLink(target: string) {
@@ -581,10 +717,15 @@ export function Workspace({ session }: { session: Session }) {
         ) : null}
 
         <main
+          ref={mainRef}
           className={`min-w-0 flex-1 overflow-auto ${sidebarOpen ? "hidden md:block" : "block"}`}
         >
           {note && selected ? (
-            <div className="mx-auto flex min-h-full max-w-[720px] flex-col px-6 pt-10">
+            <div
+              className="mx-auto flex min-h-full max-w-[720px] flex-col px-6 pt-10"
+              // A column for Mirror's comments to the right of the text.
+              style={noteComments.length > 0 && marginWide ? { maxWidth: 720 + MARGIN, paddingRight: 24 + MARGIN } : undefined}
+            >
               <div className="flex items-center justify-between gap-4">
                 <input
                   key={selected}
@@ -615,17 +756,6 @@ export function Workspace({ session }: { session: Session }) {
                   >
                     Details
                   </button>
-                  {guest ? null : (
-                    <button
-                      type="button"
-                      className={headerButton}
-                      onClick={() => setAssistantOpen((o) => !o)}
-                      aria-expanded={assistantOpen}
-                      title="Questions and suggestions about this note (beta)"
-                    >
-                      Assist <BetaBadge className="ml-0.5" />
-                    </button>
-                  )}
                   <button type="button" className={headerButton} onClick={() => setReading((r) => !r)}>
                     {reading ? "Write" : "Read"}
                   </button>
@@ -664,6 +794,12 @@ export function Workspace({ session }: { session: Session }) {
                       showPasted={showPasted}
                       paths={paths}
                       controlRef={editorControl}
+                      comments={noteComments}
+                      activeComment={activeComment}
+                      wideMargin={marginWide}
+                      onActivateComment={setActiveComment}
+                      onDismissComment={dismissComment}
+                      onReplyComment={replyToComment}
                       onFollowLink={followLink}
                       onChange={(body, stats, ranges) => vault.updateNote(selected, body, stats, ranges)}
                     />
@@ -719,6 +855,26 @@ export function Workspace({ session }: { session: Session }) {
               ) : null}
             </div>
           )}
+          {note && selected && !guest && !assistantOpen ? (
+            // Reflect: floats at the bottom right of the note while it
+            // scrolls (sticky, with no height of its own).
+            <div className="pointer-events-none sticky bottom-0 z-10 h-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailsOpen(false);
+                  setAssistantOpen(true);
+                }}
+                aria-expanded={assistantOpen}
+                title="Reflect with Mirror: questions and suggestions about this note, in the margin (beta). Ctrl+Space in the note: a few questions to keep writing"
+                className="pointer-events-auto absolute bottom-6 right-6 flex items-center gap-2 rounded-full border border-[var(--rule)] bg-[var(--surface)] py-2 pl-3 pr-4 text-[var(--fg)] shadow-md transition hover:border-[var(--accent)] hover:text-[var(--accent)] hover:shadow-lg"
+              >
+                <MirrorLogo className="h-5 w-5" />
+                <span className="font-write-mono text-[12px] uppercase tracking-wide">Reflect</span>
+                <BetaBadge />
+              </button>
+            </div>
+          ) : null}
         </main>
 
         {note && selected && assistantOpen && !guest ? (
@@ -727,12 +883,24 @@ export function Workspace({ session }: { session: Session }) {
             getBody={() => note.body}
             paths={paths}
             styles={styles}
+            style={noteStyles[selected] ?? ""}
+            onStyle={(style) => {
+              const path = selected;
+              changeNoteStyles((s) => {
+                if ((s[path] ?? "") === style) return s;
+                const { [path]: _old, ...rest } = s;
+                return style ? { ...rest, [path]: style } : rest;
+              });
+            }}
             editor={editorControl}
             onOpenNote={followLink}
             onOpenProfile={openProfile}
             onClose={() => setAssistantOpen(false)}
             convos={assistantChats}
             setConvos={setAssistantChats}
+            onComment={addComment}
+            onShowComment={showComment}
+            draft={replyDraft}
           />
         ) : note && selected && detailsOpen ? (
           <aside className="fixed inset-y-0 right-0 z-10 flex w-[min(288px,100%)] flex-col overflow-auto border-l border-[var(--rule)] bg-[var(--surface)] lg:static lg:z-auto lg:w-64 lg:shrink-0">

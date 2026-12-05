@@ -1,14 +1,16 @@
 // The in-app assistant: a thinking partner over the user's vault. It reads
 // notes (the read-only tools of the MCP server), asks questions, and makes
-// suggestions the writer may act on — it never writes. Suggestions come out
-// through the `suggest_change` tool, which the app shows as cards pointing
-// at a passage; nothing is applied to the note.
+// suggestions the writer may act on — it never writes. Suggestions and
+// questions about a passage come out through the `suggest_change` and
+// `ask_question` tools, which the app shows as comments in the note's
+// margin beside that passage; nothing is applied to the note.
 //
 // No Deno or SDK runtime imports here (types only), so this file is tested
 // with the app's tests: src/lib/__tests__/assistant.test.ts.
 
 import type Anthropic from "npm:@anthropic-ai/sdk@1.10.0";
 import { callTool, TOOLS as VAULT_TOOLS, ToolError, type VaultStore } from "../vault-mcp/mcp.ts";
+import { DEFAULT_STYLES } from "./styles.ts";
 
 type MessageParam = Anthropic.Beta.BetaMessageParam;
 type ContentBlock = Anthropic.Beta.BetaContentBlock;
@@ -36,7 +38,7 @@ export interface Turn {
   note?: { path: string; body: string; base?: string };
   selection?: string;
   goal?: string;
-  style?: string; // a style name from the profile
+  style?: string; // a style name from the profile, or a default one (styles.ts)
 }
 
 // Token counts for one model call, as Anthropic reports them.
@@ -53,6 +55,7 @@ export type AssistantEvent =
   | ({ type: "usage" } & Usage)
   | { type: "tool"; label: string }
   | { type: "suggestion"; quote: string; suggestion: string; reason: string }
+  | { type: "question"; quote: string; question: string }
   | { type: "done"; messages: MessageParam[] }
   | { type: "error"; message: string };
 
@@ -70,7 +73,7 @@ const READ_TOOLS = new Set(["list_notes", "read_note", "search_notes", "get_back
 const SUGGEST_TOOL: Tool = {
   name: "suggest_change",
   description:
-    "Show the writer one suggested change to the open note, as a card beside the note. The writer decides whether and how to make it; nothing is applied. Call once per suggestion.",
+    "Show the writer one suggested change to the open note, as a comment in the note's margin beside the passage. The writer decides whether and how to make it; nothing is applied. Call once per suggestion.",
   eager_input_streaming: true,
   input_schema: {
     type: "object",
@@ -92,6 +95,26 @@ const SUGGEST_TOOL: Tool = {
   },
 };
 
+const QUESTION_TOOL: Tool = {
+  name: "ask_question",
+  description:
+    "Ask the writer one question about a passage of the open note, as a comment in the note's margin beside that passage. For questions that push their thinking about what the passage says. Call once per question.",
+  eager_input_streaming: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      quote: {
+        type: "string",
+        description:
+          "The passage the question is about, copied exactly from the note (a phrase or a sentence or two), so the app can find it. Empty for a question about the whole note.",
+      },
+      question: { type: "string", description: "The question, in a sentence or two. Don't answer it." },
+    },
+    required: ["quote", "question"],
+    additionalProperties: false,
+  },
+};
+
 export const TOOLS: Tool[] = [
   ...VAULT_TOOLS.filter((t) => READ_TOOLS.has(t.name)).map((t) => ({
     name: t.name,
@@ -99,6 +122,7 @@ export const TOOLS: Tool[] = [
     input_schema: t.inputSchema as Tool["input_schema"],
   })),
   SUGGEST_TOOL,
+  QUESTION_TOOL,
 ];
 
 const ROLE = `You are the thinking partner inside startblank, a note-taking app built on one idea: it takes a human to think. The writer's notes are a vault of Markdown files linked with [[wikilinks]], and the app keeps an honest record of how much of each note they wrote by hand.
@@ -106,9 +130,10 @@ const ROLE = `You are the thinking partner inside startblank, a note-taking app 
 Your job is to help the writer think and write better themselves — never to write for them.
 
 - Don't draft, rewrite or continue their text, even when asked. If they ask you to write something, say briefly that in startblank the writing stays theirs, and offer what you can do instead: questions to think with, or suggestions.
-- When asked for questions, ask probing, open-ended ones that push the thinking further: assumptions, what's missing, what a sceptical reader would ask, where an idea leads. Don't answer them yourself. A few good questions beat many.
-- When asked for changes, use suggest_change, one call per suggestion. Point at the exact passage and describe the change — its direction and why — without writing the replacement. Prefer a handful of suggestions that matter over a long list. If a goal or a style is given, aim every suggestion at it.
+- When asked for questions, ask probing, open-ended ones that push the thinking further: assumptions, what's missing, what a sceptical reader would ask, where an idea leads. Put each one in the margin with ask_question, beside the passage it's about (an empty quote for the whole note). Don't answer them yourself. A few good questions beat many.
+- When asked for changes, use suggest_change, one call per suggestion, which goes in the margin beside its passage. Point at the exact passage and describe the change — its direction and why — without writing the replacement. Prefer a handful of suggestions that matter over a long list. If a goal or a style is given, aim every suggestion at it.
 - Answer questions about the note or the vault plainly. Read other notes with the tools when that helps (search, backlinks, reading linked notes); say which notes you drew on.
+- Margin comments speak for themselves: after placing them, say at most a sentence in the chat, and don't repeat them there.
 - Keep replies short and in the writer's language. Plain Markdown, no headings for short answers.
 
 The open note, the selected passage, the writer's goal and chosen style arrive tagged in their messages. Once you've seen the note, later edits arrive as <note-changes> against the version you last saw; apply them in your head, and treat the result as what's on screen now.`;
@@ -227,7 +252,9 @@ export function turnContent(turn: Turn, profile: Profile): string {
   if (turn.selection?.trim()) parts.push(`<selection>\n${clip(turn.selection, 20_000)}\n</selection>`);
   if (turn.goal?.trim()) parts.push(`<goal>${clip(turn.goal.trim(), 1000)}</goal>`);
   if (turn.style) {
-    const style = profile.styles.find((s) => s.name === turn.style);
+    // The writer's own style first: it may rework a default of the same name.
+    const style =
+      profile.styles.find((s) => s.name === turn.style) ?? DEFAULT_STYLES.find((s) => s.name === turn.style);
     if (style) parts.push(`<style name="${escapeAttr(style.name)}">${style.description}</style>`);
   }
   parts.push(clip(turn.text.trim(), 8000));
@@ -259,6 +286,13 @@ export function parseSuggestion(input: unknown): { quote: string; suggestion: st
   return { quote: quote.trim(), suggestion: suggestion.trim(), reason: reason.trim() };
 }
 
+export function parseQuestion(input: unknown): { quote: string; question: string } | null {
+  if (!input || typeof input !== "object") return null;
+  const { quote, question } = input as Record<string, unknown>;
+  if (typeof quote !== "string" || typeof question !== "string" || !question.trim()) return null;
+  return { quote: quote.trim(), question: question.trim() };
+}
+
 async function runTool(
   store: VaultStore,
   block: Anthropic.Beta.BetaToolUseBlock,
@@ -276,6 +310,12 @@ async function runTool(
     const s = parseSuggestion(input);
     if (!s) return result("Invalid input: quote, suggestion and reason must be strings, suggestion not empty.", true);
     emit({ type: "suggestion", ...s });
+    return result("Shown to the writer.");
+  }
+  if (block.name === "ask_question") {
+    const q = parseQuestion(input);
+    if (!q) return result("Invalid input: quote and question must be strings, question not empty.", true);
+    emit({ type: "question", ...q });
     return result("Shown to the writer.");
   }
   if (!READ_TOOLS.has(block.name)) return result(`Unknown tool '${block.name}'.`, true);

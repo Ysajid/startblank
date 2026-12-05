@@ -56,17 +56,30 @@ export function FileTree({
   reveal: { path: string } | null;
   actions: TreeActions;
 }) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // Folders start closed; the open note's folders open to show it.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [flashing, setFlashing] = useState<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
   const tree = buildTree(folders, notes);
   const listed = reveal !== null && notes.includes(reveal.path);
+  const selectedListed = selected !== null && notes.includes(selected);
+
+  // The selected note's folders open whenever another note is selected (it
+  // can still be folded away by hand afterwards).
+  useEffect(() => {
+    if (!selected || !selectedListed) return;
+    setExpanded((prev) => {
+      const missing: string[] = [];
+      for (let p = parentOf(selected); p; p = parentOf(p)) if (!prev.has(p)) missing.push(p);
+      return missing.length ? new Set([...prev, ...missing]) : prev;
+    });
+  }, [selected, selectedListed]);
 
   useEffect(() => {
     if (!reveal || !listed) return;
-    setCollapsed((prev) => {
+    setExpanded((prev) => {
       const next = new Set(prev);
-      for (let p = parentOf(reveal.path); p; p = parentOf(p)) next.delete(p);
+      for (let p = parentOf(reveal.path); p; p = parentOf(p)) next.add(p);
       return next;
     });
     setFlashing(reveal.path);
@@ -92,11 +105,11 @@ export function FileTree({
     }
   };
   collect(tree);
-  const allCollapsed = allFolders.length > 0 && allFolders.every((f) => collapsed.has(f));
-  const noneCollapsed = allFolders.every((f) => !collapsed.has(f));
+  const allCollapsed = allFolders.every((f) => !expanded.has(f));
+  const noneCollapsed = allFolders.length > 0 && allFolders.every((f) => expanded.has(f));
 
   function toggle(path: string) {
-    setCollapsed((prev) => {
+    setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(path)) next.delete(path);
       else next.add(path);
@@ -108,7 +121,7 @@ export function FileTree({
     return (
       <>
         {node.folders.map((folder) => {
-          const isCollapsed = collapsed.has(folder.path);
+          const isCollapsed = !expanded.has(folder.path);
           return (
             <li key={folder.path}>
               <div
@@ -187,7 +200,7 @@ export function FileTree({
             type="button"
             className={`${rowAction} disabled:opacity-40`}
             disabled={allCollapsed}
-            onClick={() => setCollapsed(new Set(allFolders))}
+            onClick={() => setExpanded(new Set())}
           >
             Collapse all
           </button>
@@ -195,7 +208,7 @@ export function FileTree({
             type="button"
             className={`${rowAction} disabled:opacity-40`}
             disabled={noneCollapsed}
-            onClick={() => setCollapsed(new Set())}
+            onClick={() => setExpanded(new Set(allFolders))}
           >
             Expand all
           </button>

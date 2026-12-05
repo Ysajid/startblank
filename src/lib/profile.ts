@@ -1,5 +1,7 @@
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
+import { DEFAULT_STYLES } from "../../supabase/functions/assistant/styles";
+import { MAX_NOTE_STYLES, type NoteStyles } from "./noteStyles";
 
 // The writer's own profile: a name, a short bio, and the styles they write
 // in (a few words each on how they sound for a kind of piece). Kept in the
@@ -51,4 +53,21 @@ export async function saveProfile(profile: Profile): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export { MAX_STYLES };
+export { MAX_STYLES, DEFAULT_STYLES };
+
+// The defaults the writer hasn't replaced with a style of their own by the
+// same name (the assistant then uses theirs).
+export function defaultStylesBesides(own: WritingStyle[]): WritingStyle[] {
+  const names = new Set(own.map((s) => s.name.trim()));
+  return DEFAULT_STYLES.filter((s) => !names.has(s.name));
+}
+
+
+export { type NoteStyles, readNoteStyles, moveNoteStyles, dropNoteStyles } from "./noteStyles";
+
+// Saved whole; the server keeps the other metadata keys as they are.
+export async function saveNoteStyles(styles: NoteStyles): Promise<void> {
+  const entries = Object.entries(styles).slice(-MAX_NOTE_STYLES);
+  const { error } = await supabase.auth.updateUser({ data: { note_styles: Object.fromEntries(entries) } });
+  if (error) throw new Error(error.message);
+}

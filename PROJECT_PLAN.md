@@ -58,12 +58,19 @@ it was written by hand, and pasted text stays visibly marked.
   the app's, recorded as `agent:<name>`, and leave the hand-writing record
   alone, so the app marks agent text as not written by hand. No deleting
   or moving by agents yet.
-- **An assistant that never writes.** The Assist panel beside a note is a
+- **An assistant that never writes.** Mirror, opened with Reflect beside a note, is a
   thinking partner (`supabase/functions/assistant`, Claude Opus 5.5): ask
   about the note or the vault, get probing questions, or get suggestions
-  aimed at a goal and one of the writer's styles. Suggestions are cards
-  that point at a passage and describe a change; nothing is applied, and
-  there is no write tool. It reads other notes with the MCP server's read
+  aimed at a goal and a writing style: the writer's own, or one of six
+  built in (Storyteller, Document writer, Note taker, Reporter, Essayist,
+  Letter writer; `assistant/styles.ts`), which they can adapt on the
+  Profile page. Suggestions and questions
+  about a passage appear as comments in the note's margin beside it
+  (highlighted, kept on the passage while the writer edits, dismissable,
+  with Reply into the chat); suggestions describe a change, and nothing is
+  applied. Ctrl+Space shows two or three short questions in muted text
+  under the cursor's line, to keep writing from there; they are never part
+  of the text, and Esc clears them. There is no write tool. It reads other notes with the MCP server's read
   tools. Six built-in prompts plus the writer's own (`assistant_prompts`).
   Each user brings their own Anthropic key, stored encrypted
   (`supabase/assistant.sql`). Chats live in memory, per note. Once the
@@ -81,6 +88,11 @@ it was written by hand, and pasted text stays visibly marked.
   copies and revisions apply as usual. Links keep their style (title or
   path, alias, heading); the new text counts as pasted only where the old
   text was.
+- **An Android app** (`android/`, Kotlin and Jetpack Compose) on the same
+  vault: sign in, browse and search, write with autosave, version-checked
+  saves and conflict copies, and the same hand-writing record and Blank
+  Score as the web (the Kotlin port is checked against the TypeScript
+  code's output). Phases and limits in `android/README.md`.
 - **Setup:** run `supabase/schema.sql`, `supabase/accounts.sql`,
   `supabase/vault.sql`, `supabase/guests.sql`, `supabase/agents.sql`,
   then `supabase/assistant.sql` in the Supabase SQL editor, and deploy

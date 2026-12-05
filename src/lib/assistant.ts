@@ -43,6 +43,7 @@ export type AssistantEvent =
   | ({ type: "usage" } & Usage)
   | { type: "tool"; label: string }
   | ({ type: "suggestion" } & Suggestion)
+  | { type: "question"; quote: string; question: string }
   | { type: "done"; messages: unknown[] }
   | { type: "error"; message: string };
 
@@ -103,6 +104,19 @@ export const BUILT_IN_PROMPTS: BuiltInPrompt[] = [
   },
 ];
 
+// Ctrl+Space in the editor: a few short questions to keep writing from the
+// cursor, shown in muted text in the note itself (src/lib/editor/nudges.ts).
+export function nudgePrompt(beforeCursor: string): string {
+  const tail = beforeCursor.slice(-600);
+  return [
+    tail.trim()
+      ? `My cursor is right after this text in the note:\n<before-cursor>\n${tail}\n</before-cursor>`
+      : "My cursor is at the start of the note.",
+    "Ask me 2 or 3 short questions (under 12 words each) that would help me write the next sentence or paragraph from there.",
+    "Reply with only the questions, one per line: no preamble, no numbering, no tools, no margin comments.",
+  ].join("\n\n");
+}
+
 const functionUrl = () => `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/assistant`;
 
 async function headers(): Promise<Record<string, string>> {
@@ -121,10 +135,10 @@ async function errorFrom(res: Response): Promise<Error> {
     .json()
     .then((j) => (typeof j?.error === "string" ? j.error : null))
     .catch(() => null);
-  return new Error(message ?? `The assistant isn't available (${res.status}).`);
+  return new Error(message ?? `Mirror isn't available (${res.status}).`);
 }
 
-const UNREACHABLE = "Couldn't reach the assistant. Is it deployed, and are you online?";
+const UNREACHABLE = "Couldn't reach Mirror. Is it deployed, and are you online?";
 
 async function call(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
   let res: Response;
@@ -244,6 +258,6 @@ export async function chat(
     for await (const event of readEvents(bodyChunks(res.body))) onEvent(event);
   } catch {
     if (signal?.aborted) return;
-    throw new Error("The connection to the assistant dropped.");
+    throw new Error("The connection to Mirror dropped.");
   }
 }

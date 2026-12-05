@@ -44,7 +44,7 @@ function ApiKey() {
   }
 
   async function remove() {
-    if (!window.confirm("Remove your API key? The assistant stops working until you add one again.")) return;
+    if (!window.confirm("Remove your API key? Mirror stops working until you add one again.")) return;
     setBusy(true);
     setError(null);
     try {
@@ -87,7 +87,7 @@ function ApiKey() {
       )}
       <p className="text-[12px] leading-relaxed text-[var(--fg-muted)]">
         Get one at console.anthropic.com. It's checked with Anthropic, stored encrypted, and never shown again; usage is
-        billed to your Anthropic account. Your notes are sent to Anthropic only when you ask the assistant something.
+        billed to your Anthropic account. Your notes are sent to Anthropic only when you ask Mirror something.
       </p>
       {error ? <p className="text-[13px] text-[var(--accent)]">{error}</p> : null}
     </div>
@@ -182,8 +182,8 @@ function Prompts() {
     <div className="flex flex-col gap-3">
       <span className={labelClass}>Prompts</span>
       <p className="text-[12px] leading-relaxed text-[var(--fg-muted)]">
-        Built in: {BUILT_IN_PROMPTS.map((p) => p.name).join(" · ")}. Add your own below. They appear as buttons in the
-        assistant.
+        Built in: {BUILT_IN_PROMPTS.map((p) => p.name).join(" · ")}. Add your own below. They appear as buttons in
+        Mirror.
       </p>
       {prompts && prompts.length > 0 ? (
         <ul className="flex flex-col divide-y divide-[var(--rule)] border-y border-[var(--rule)]">

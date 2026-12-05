@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { FONT_CLASS } from "../fonts";
-import { MAX_STYLES, readProfile, saveProfile, type Profile } from "../lib/profile";
+import { MAX_STYLES, defaultStylesBesides, readProfile, saveProfile, type Profile } from "../lib/profile";
 import type { FontName, ThemeName } from "../types";
 import { FontSwitch } from "./FontSwitch";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -170,7 +170,7 @@ export function ProfilePage({
           hint="How you sound for different kinds of pieces — an essay, a work update, a letter. A name and a few words on the voice."
         >
           {draft.styles.length === 0 ? (
-            <p className="text-[13px] text-[var(--fg-muted)]">No styles yet.</p>
+            <p className="text-[13px] text-[var(--fg-muted)]">None of your own yet.</p>
           ) : (
             draft.styles.map((style, i) => (
               <div key={i} className="flex flex-col gap-2 border border-[var(--rule)] p-4">
@@ -211,6 +211,32 @@ export function ProfilePage({
           >
             + Add a style
           </button>
+
+          {defaultStylesBesides(draft.styles).length > 0 ? (
+            <div className="mt-4 flex flex-col gap-3">
+              <span className={labelClass}>Built in</span>
+              <p className="text-[12px] leading-relaxed text-[var(--fg-muted)]">
+                Always in Mirror&apos;s Style list. Adapt one to make it your own: your copy takes its place.
+              </p>
+              {defaultStylesBesides(draft.styles).map((style) => (
+                <div key={style.name} className="flex flex-col gap-1 border border-dashed border-[var(--rule)] p-4">
+                  <div className="flex items-center gap-3">
+                    <span className="flex-1 text-[14px] font-medium text-[var(--fg)]">{style.name}</span>
+                    <button
+                      type="button"
+                      className={smallButton}
+                      disabled={draft.styles.length >= MAX_STYLES}
+                      title={draft.styles.length >= MAX_STYLES ? `At most ${MAX_STYLES} styles of your own` : undefined}
+                      onClick={() => update({ styles: [...draft.styles, { ...style }] })}
+                    >
+                      Adapt
+                    </button>
+                  </div>
+                  <p className="text-[13px] leading-relaxed text-[var(--fg-muted)]">{style.description}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </Section>
 
         <div className="sticky bottom-0 -mx-6 flex items-center gap-4 border-t border-[var(--rule)] bg-[var(--bg)] px-6 py-3">
@@ -232,9 +258,9 @@ export function ProfilePage({
 
         {guest ? null : (
           <Section
-            title="Assistant"
+            title="Mirror"
             beta
-            hint="A thinking partner beside your notes: it reads them, asks questions and suggests changes, and never writes for you."
+            hint="A thinking partner beside your notes, opened with Reflect: it reads them, asks questions and suggests changes, and never writes for you."
           >
             <AssistantSettings />
           </Section>
