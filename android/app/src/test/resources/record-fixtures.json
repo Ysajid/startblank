@@ -1,0 +1,418 @@
+{
+ "diffs": [
+  {
+   "a": "hello world\nsecond\n",
+   "b": "hello brave world\nsecond\n",
+   "hunks": [
+    {
+     "oldStart": 6,
+     "oldEnd": 6,
+     "newStart": 6,
+     "newEnd": 12
+    }
+   ]
+  },
+  {
+   "a": "আমি লিখি\n",
+   "b": "আমি নিজে লিখি\n",
+   "hunks": [
+    {
+     "oldStart": 4,
+     "oldEnd": 4,
+     "newStart": 4,
+     "newEnd": 9
+    }
+   ]
+  },
+  {
+   "a": "a\nb\nc\n",
+   "b": "a\nX\nb\nc\nY\n",
+   "hunks": [
+    {
+     "oldStart": 2,
+     "oldEnd": 2,
+     "newStart": 2,
+     "newEnd": 4
+    },
+    {
+     "oldStart": 6,
+     "oldEnd": 6,
+     "newStart": 8,
+     "newEnd": 10
+    }
+   ]
+  },
+  {
+   "a": "",
+   "b": "# Fresh\nall new\n",
+   "hunks": [
+    {
+     "oldStart": 0,
+     "oldEnd": 0,
+     "newStart": 0,
+     "newEnd": 16
+    }
+   ]
+  },
+  {
+   "a": "gone entirely\n",
+   "b": "",
+   "hunks": [
+    {
+     "oldStart": 0,
+     "oldEnd": 14,
+     "newStart": 0,
+     "newEnd": 0
+    }
+   ]
+  },
+  {
+   "a": "Emoji 😀 here, and more.\n",
+   "b": "Emoji 😀🎉 here — and much more!\n",
+   "hunks": [
+    {
+     "oldStart": 8,
+     "oldEnd": 8,
+     "newStart": 8,
+     "newEnd": 10
+    },
+    {
+     "oldStart": 13,
+     "oldEnd": 14,
+     "newStart": 15,
+     "newEnd": 17
+    },
+    {
+     "oldStart": 19,
+     "oldEnd": 19,
+     "newStart": 22,
+     "newEnd": 27
+    },
+    {
+     "oldStart": 23,
+     "oldEnd": 24,
+     "newStart": 31,
+     "newEnd": 32
+    }
+   ]
+  },
+  {
+   "a": "non breaking space and tabs\tok\n",
+   "b": "non breaking  space, tabs\tstill ok\n",
+   "hunks": [
+    {
+     "oldStart": 12,
+     "oldEnd": 13,
+     "newStart": 12,
+     "newEnd": 14
+    },
+    {
+     "oldStart": 18,
+     "oldEnd": 18,
+     "newStart": 19,
+     "newEnd": 20
+    },
+    {
+     "oldStart": 19,
+     "oldEnd": 23,
+     "newStart": 21,
+     "newEnd": 21
+    },
+    {
+     "oldStart": 28,
+     "oldEnd": 28,
+     "newStart": 26,
+     "newEnd": 32
+    }
+   ]
+  },
+  {
+   "a": "one two three four five\nsix seven\n",
+   "b": "one 2 three four FIVE\nsix seven eight\n",
+   "hunks": [
+    {
+     "oldStart": 4,
+     "oldEnd": 7,
+     "newStart": 4,
+     "newEnd": 5
+    },
+    {
+     "oldStart": 19,
+     "oldEnd": 23,
+     "newStart": 17,
+     "newEnd": 21
+    },
+    {
+     "oldStart": 33,
+     "oldEnd": 33,
+     "newStart": 31,
+     "newEnd": 37
+    }
+   ]
+  },
+  {
+   "a": "No trailing newline",
+   "b": "No trailing newline, now longer",
+   "hunks": [
+    {
+     "oldStart": 19,
+     "oldEnd": 19,
+     "newStart": 19,
+     "newEnd": 31
+    }
+   ]
+  },
+  {
+   "a": "日本語の文章です。\n二行目。\n",
+   "b": "日本語の長い文章です。\n二行目!\n",
+   "hunks": [
+    {
+     "oldStart": 0,
+     "oldEnd": 8,
+     "newStart": 0,
+     "newEnd": 10
+    },
+    {
+     "oldStart": 13,
+     "oldEnd": 14,
+     "newStart": 15,
+     "newEnd": 16
+    }
+   ]
+  }
+ ],
+ "loads": [
+  {
+   "body": "hello\n",
+   "record": "{\"v\":2,\"keystrokes\":6,\"edits\":0,\"pasteEvents\":0,\"pastedChars\":0,\"pasted\":[],\"body\":\"hello\\n\"}",
+   "content": {
+    "body": "hello\n",
+    "stats": {
+     "keystrokes": 6,
+     "edits": 0,
+     "pasteEvents": 0,
+     "pastedChars": 0
+    },
+    "pasteRanges": []
+   },
+   "migrate": false
+  },
+  {
+   "body": "hello brave world\nAI summary line\n",
+   "record": "{\"v\":2,\"keystrokes\":12,\"edits\":0,\"pasteEvents\":0,\"pastedChars\":0,\"pasted\":[],\"body\":\"hello world\\n\"}",
+   "content": {
+    "body": "hello brave world\nAI summary line\n",
+    "stats": {
+     "keystrokes": 12,
+     "edits": 0,
+     "pasteEvents": 2,
+     "pastedChars": 22
+    },
+    "pasteRanges": [
+     {
+      "start": 6,
+      "length": 6
+     },
+     {
+      "start": 17,
+      "length": 16
+     }
+    ]
+   },
+   "migrate": false
+  },
+  {
+   "body": "keep this. tail\n",
+   "record": "{\"v\":2,\"keystrokes\":16,\"edits\":1,\"pasteEvents\":1,\"pastedChars\":7,\"pasted\":[[5,7]],\"body\":\"keep PASTED this. tail\\n\"}",
+   "content": {
+    "body": "keep this. tail\n",
+    "stats": {
+     "keystrokes": 16,
+     "edits": 1,
+     "pasteEvents": 1,
+     "pastedChars": 0
+    },
+    "pasteRanges": []
+   },
+   "migrate": false
+  },
+  {
+   "body": "# From an agent\nstuff\n",
+   "record": null,
+   "content": {
+    "body": "# From an agent\nstuff\n",
+    "stats": {
+     "keystrokes": 0,
+     "edits": 0,
+     "pasteEvents": 1,
+     "pastedChars": 22
+    },
+    "pasteRanges": [
+     {
+      "start": 0,
+      "length": 22
+     }
+    ]
+   },
+   "migrate": false
+  },
+  {
+   "body": "x\n",
+   "record": "{not json",
+   "content": {
+    "body": "x\n",
+    "stats": {
+     "keystrokes": 0,
+     "edits": 0,
+     "pasteEvents": 1,
+     "pastedChars": 2
+    },
+    "pasteRanges": [
+     {
+      "start": 0,
+      "length": 2
+     }
+    ]
+   },
+   "migrate": false
+  },
+  {
+   "body": "imported\n",
+   "record": "{\"v\":2,\"keystrokes\":0,\"edits\":0,\"pasteEvents\":0,\"pastedChars\":0,\"pasted\":[],\"body\":\"imported\\n\",\"imported\":true}",
+   "content": {
+    "body": "imported\n",
+    "stats": {
+     "keystrokes": 0,
+     "edits": 0,
+     "pasteEvents": 0,
+     "pastedChars": 0
+    },
+    "pasteRanges": [],
+    "imported": true
+   },
+   "migrate": false
+  },
+  {
+   "body": "line one\r\nline two\r\n",
+   "record": "{\"v\":2,\"keystrokes\":18,\"edits\":0,\"pasteEvents\":0,\"pastedChars\":0,\"pasted\":[],\"body\":\"line one\\nline two\\n\"}",
+   "content": {
+    "body": "line one\nline two\n",
+    "stats": {
+     "keystrokes": 18,
+     "edits": 0,
+     "pasteEvents": 0,
+     "pastedChars": 0
+    },
+    "pasteRanges": []
+   },
+   "migrate": false
+  },
+  {
+   "body": "---\ntags: x\nstartblank:{\"v\":1,\"keystrokes\":5,\"edits\":0,\"pasteEvents\":0,\"pastedChars\":0,\"pasted\":[]}\n---\nHello\n",
+   "record": null,
+   "content": {
+    "body": "---\ntags: x\n---\nHello\n",
+    "stats": {
+     "keystrokes": 5,
+     "edits": 0,
+     "pasteEvents": 0,
+     "pastedChars": 0
+    },
+    "pasteRanges": []
+   },
+   "migrate": true
+  }
+ ],
+ "scores": [
+  {
+   "stats": {
+    "keystrokes": 0,
+    "edits": 0,
+    "pasteEvents": 0,
+    "pastedChars": 0
+   },
+   "length": 0,
+   "score": {
+    "organicRatio": 0,
+    "keptRatio": 1,
+    "revisionCredit": 0.9,
+    "score": 0
+   }
+  },
+  {
+   "stats": {
+    "keystrokes": 100,
+    "edits": 0,
+    "pasteEvents": 0,
+    "pastedChars": 0
+   },
+   "length": 100,
+   "score": {
+    "organicRatio": 1,
+    "keptRatio": 1,
+    "revisionCredit": 0.9,
+    "score": 90
+   }
+  },
+  {
+   "stats": {
+    "keystrokes": 100,
+    "edits": 10,
+    "pasteEvents": 0,
+    "pastedChars": 0
+   },
+   "length": 100,
+   "score": {
+    "organicRatio": 1,
+    "keptRatio": 1,
+    "revisionCredit": 0.91,
+    "score": 91
+   }
+  },
+  {
+   "stats": {
+    "keystrokes": 80,
+    "edits": 5,
+    "pasteEvents": 1,
+    "pastedChars": 20
+   },
+   "length": 100,
+   "score": {
+    "organicRatio": 0.8,
+    "keptRatio": 0.8,
+    "revisionCredit": 0.905,
+    "score": 57.92
+   }
+  },
+  {
+   "stats": {
+    "keystrokes": 10,
+    "edits": 0,
+    "pasteEvents": 3,
+    "pastedChars": 500
+   },
+   "length": 510,
+   "score": {
+    "organicRatio": 0.0196078431372549,
+    "keptRatio": 0.019607843137254943,
+    "revisionCredit": 0.9,
+    "score": 0.034602076124567546
+   }
+  },
+  {
+   "stats": {
+    "keystrokes": 1000,
+    "edits": 300,
+    "pasteEvents": 2,
+    "pastedChars": 40
+   },
+   "length": 900,
+   "score": {
+    "organicRatio": 0.9615384615384616,
+    "keptRatio": 0.9555555555555556,
+    "revisionCredit": 0.9333333333333333,
+    "score": 85.75498575498577
+   }
+  }
+ ]
+}
