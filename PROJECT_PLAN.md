@@ -36,6 +36,18 @@ it was written by hand, and pasted text stays visibly marked.
   `[[Folder/Note]]`), linked mentions (backlinks), quick switcher
   (Ctrl/Cmd+O, creates on miss), full-text search, and a rendered
   reading view (Ctrl/Cmd+E).
+- **Daily notes.** "Today" (top left) opens the note for today's date,
+  `<folder>/YYYY-MM-DD.md`, making it if needed; the app opens on it unless
+  a note link names another. The folder (default `Daily`) is set on the
+  Profile page and kept in the account's metadata; guests' daily notes go
+  at the top level.
+- **Blank mode** (Ctrl/Cmd+. or "Blank" on a note): only the note's text
+  on the page; header, sidebar, panels, title, mentions, Mirror and its
+  comments are hidden. A small bar at the bottom fades out while typing and
+  comes back on mouse move: background sound (Rain, Waves, Brown, Pink,
+  White; made with Web Audio in `src/lib/ambient.ts`, no audio files),
+  volume, optional key clicks, word count, full screen, Exit (Esc). Sound
+  choices are kept with the other device preferences.
 - **Sync model.** Signing in fetches only the vault's note list with
   version numbers; a note is downloaded the first time it is opened, and
   only open notes are re-fetched when their version changes (checked on

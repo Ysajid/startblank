@@ -1,7 +1,17 @@
 import { useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { FONT_CLASS } from "../fonts";
-import { MAX_STYLES, defaultStylesBesides, readProfile, saveProfile, type Profile } from "../lib/profile";
+import {
+  MAX_STYLES,
+  cleanFolder,
+  defaultStylesBesides,
+  readDailyFolder,
+  readProfile,
+  saveDailyFolder,
+  saveProfile,
+  todayName,
+  type Profile,
+} from "../lib/profile";
 import type { FontName, ThemeName } from "../types";
 import { FontSwitch } from "./FontSwitch";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -275,6 +285,8 @@ export function ProfilePage({
           </Section>
         )}
 
+        {guest ? null : <DailyNotesSettings initial={readDailyFolder(session.user)} />}
+
         <Section title="Appearance" hint="Saved in this browser and applied right away.">
           <div className="flex flex-col gap-3">
             <span className={labelClass}>Theme</span>
@@ -302,5 +314,66 @@ export function ProfilePage({
         </Section>
       </div>
     </main>
+  );
+}
+
+// Where "Today" keeps its notes. Saved with the account.
+function DailyNotesSettings({ initial }: { initial: string }) {
+  const [folder, setFolder] = useState(initial);
+  const [saved, setSaved] = useState(initial);
+  const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const clean = cleanFolder(folder);
+
+  async function save() {
+    setState("saving");
+    try {
+      await saveDailyFolder(clean);
+      setFolder(clean);
+      setSaved(clean);
+      setState("saved");
+    } catch {
+      setState("error");
+    }
+  }
+
+  return (
+    <Section
+      title="Daily notes"
+      hint="Today (top left) opens a note named by the date, and the app opens on it. Notes already made stay where they are if you change the folder."
+    >
+      <div className="flex flex-col gap-2">
+        <label htmlFor="daily-folder" className={labelClass}>
+          Folder
+        </label>
+        <div className="flex items-center gap-4">
+          <input
+            id="daily-folder"
+            value={folder}
+            placeholder="Top of the vault"
+            onChange={(e) => {
+              setFolder(e.target.value);
+              setState("idle");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && clean !== saved) void save();
+            }}
+            className={inputClass}
+          />
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={clean === saved || state === "saving"}
+            className={smallButton}
+          >
+            {state === "saving" ? "Saving…" : "Save"}
+          </button>
+        </div>
+        <p className="font-write-mono text-[12px] text-[var(--fg-muted)]" aria-live="polite">
+          {state === "error"
+            ? "Couldn't save — check your connection."
+            : `${state === "saved" ? "Saved. " : ""}Today's note: ${clean ? `${clean}/` : ""}${todayName()}.md`}
+        </p>
+      </div>
+    </Section>
   );
 }

@@ -71,3 +71,33 @@ export async function saveNoteStyles(styles: NoteStyles): Promise<void> {
   const { error } = await supabase.auth.updateUser({ data: { note_styles: Object.fromEntries(entries) } });
   if (error) throw new Error(error.message);
 }
+
+// Daily notes: the folder where "Today" keeps a note per day, named by date
+// (2026-12-19.md). Kept with the account, like the profile.
+export const DEFAULT_DAILY_FOLDER = "Daily";
+
+// A folder path as the vault takes it: no empty or hidden parts, no
+// slashes at either end. "" is the top of the vault.
+export function cleanFolder(raw: string): string {
+  return raw
+    .split(/[\\/]/)
+    .map((part) => part.trim())
+    .filter((part) => part && !part.startsWith("."))
+    .join("/");
+}
+
+export function readDailyFolder(user: User): string {
+  const value = user.user_metadata?.daily_folder;
+  return typeof value === "string" ? cleanFolder(value) : DEFAULT_DAILY_FOLDER;
+}
+
+export async function saveDailyFolder(folder: string): Promise<void> {
+  const { error } = await supabase.auth.updateUser({ data: { daily_folder: cleanFolder(folder) } });
+  if (error) throw new Error(error.message);
+}
+
+// Today's date as a note name, in the writer's own time zone.
+export function todayName(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
