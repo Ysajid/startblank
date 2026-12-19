@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { EditorState, Prec } from "@codemirror/state";
+import { Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { linksChanged, livePreview } from "../lib/editor/livePreview";
@@ -13,6 +13,7 @@ import { resolveLink } from "../lib/wikilinks";
 import { findQuote } from "../lib/quote";
 import { commentRange, comments as commentMarks, setActiveComment, setAnchors } from "../lib/editor/comments";
 import { nudges, setNudge, type Nudge } from "../lib/editor/nudges";
+import { linkCompletion } from "../lib/editor/linkComplete";
 import type { MirrorComment } from "../lib/comments";
 import { CommentMargin } from "./CommentMargin";
 import { FONT_CLASS } from "../fonts";
@@ -27,6 +28,15 @@ const markdownStyle = HighlightStyle.define([
   { tag: [t.processingInstruction, t.contentSeparator, t.meta, t.url, t.labelName], color: "var(--fg-muted)" },
   { tag: t.quote, color: "var(--fg-muted)" },
 ]);
+
+// Attributes that writing-assistant extensions read as "leave this field
+// alone": Grammarly and LanguageTool. Used in Blank mode.
+const NO_ASSISTANTS = EditorView.contentAttributes.of({
+  "data-gramm": "false",
+  "data-gramm_editor": "false",
+  "data-enable-grammarly": "false",
+  "data-lt-active": "false",
+});
 
 // What the rest of the workspace can ask of an open editor.
 export interface EditorControl {
@@ -45,6 +55,8 @@ export interface EditorControl {
   cursor: () => { pos: number; before: string; body: string };
   // Shows, updates or clears the questions under the cursor's line.
   nudge: (nudge: Nudge | null) => void;
+  // Puts the keyboard back in the text, keeping the cursor where it was.
+  focus: () => void;
 }
 
 // The writing surface for one note: a live-preview Markdown editor that
@@ -65,6 +77,8 @@ export function NoteEditor({
   onActivateComment,
   onDismissComment,
   onReplyComment,
+  quiet = false,
+  topInset,
 }: {
   note: Note;
   font: FontName;
@@ -81,6 +95,11 @@ export function NoteEditor({
   onActivateComment?: (id: string | null) => void;
   onDismissComment?: (id: string) => void;
   onReplyComment?: (comment: MirrorComment) => void;
+  // Blank mode: ask writing-assistant extensions to keep off the text.
+  quiet?: boolean;
+  // Height of what covers the top of the scrolling area (the stuck title),
+  // so the cursor and jumps to headings stay clear of it.
+  topInset?: () => number;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -96,9 +115,10 @@ export function NoteEditor({
     });
   }, []);
   const viewRef = useRef<EditorView | null>(null);
+  const quietCompartment = useRef(new Compartment());
   // The editor is built once; these always point at the latest props.
-  const latest = useRef({ paths, onFollowLink, onChange, onActivateComment });
-  latest.current = { paths, onFollowLink, onChange, onActivateComment };
+  const latest = useRef({ paths, onFollowLink, onChange, onActivateComment, topInset });
+  latest.current = { paths, onFollowLink, onChange, onActivateComment, topInset };
 
   useEffect(() => {
     const view = new EditorView({
@@ -123,6 +143,9 @@ export function NoteEditor({
           EditorView.contentAttributes.of({ spellcheck: "true", autocapitalize: "sentences", "aria-label": "Note" }),
           commentMarks((id) => latest.current.onActivateComment?.(id)),
           nudges(),
+          linkCompletion(() => latest.current.paths),
+          EditorView.scrollMargins.of(() => ({ top: latest.current.topInset?.() ?? 0 })),
+          quietCompartment.current.of(quiet ? NO_ASSISTANTS : []),
           EditorView.updateListener.of((update) => {
             if (update.docChanged || update.geometryChanged || update.heightChanged) relayout();
             if (!update.docChanged) return;
@@ -174,6 +197,10 @@ export function NoteEditor({
         nudge(nudge) {
           view.dispatch({ effects: setNudge.of(nudge) });
         },
+        focus() {
+          view.focus();
+          view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: "center" }) });
+        },
       };
     }
     window.addEventListener("resize", relayout);
@@ -187,6 +214,10 @@ export function NoteEditor({
     // Only on mount: afterwards the editor is the source of truth.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: quietCompartment.current.reconfigure(quiet ? NO_ASSISTANTS : []) });
+  }, [quiet]);
 
   // Notes renamed, added or deleted: redraw which links lead somewhere.
   // (Keyed on the paths themselves; the array is new on every keystroke.)

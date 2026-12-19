@@ -1,5 +1,6 @@
 import type { PasteRange } from "./provenance";
 import type { FontName, ThemeName, WritingStats } from "../types";
+import { isAmbientSound, type AmbientSound } from "./ambient";
 
 const DRAFT_KEY = "startblank.draft";
 const PREFS_KEY = "startblank.prefs";
@@ -17,9 +18,23 @@ export interface Prefs {
   showPasted: boolean;
   // Whether the details panel lists the note's headings.
   showToc: boolean;
+  // Blank mode: the background sound, its volume (0–1) and key clicks.
+  ambient: AmbientSound;
+  ambientVolume: number;
+  typingSound: boolean;
+  typingVolume: number;
 }
 
-const DEFAULT_PREFS: Prefs = { theme: "light", font: "typewriter", showPasted: true, showToc: true };
+const DEFAULT_PREFS: Prefs = {
+  theme: "light",
+  font: "typewriter",
+  showPasted: true,
+  showToc: true,
+  ambient: "off",
+  ambientVolume: 0.5,
+  typingSound: false,
+  typingVolume: 0.7,
+};
 
 export function loadDraft(): Draft | null {
   const raw = localStorage.getItem(DRAFT_KEY);
@@ -55,6 +70,12 @@ export function loadPrefs(): Prefs {
       font: parsed.font ?? DEFAULT_PREFS.font,
       showPasted: parsed.showPasted ?? DEFAULT_PREFS.showPasted,
       showToc: parsed.showToc ?? DEFAULT_PREFS.showToc,
+      ambient: isAmbientSound(parsed.ambient) ? parsed.ambient : DEFAULT_PREFS.ambient,
+      ambientVolume:
+        typeof parsed.ambientVolume === "number" ? Math.max(0, Math.min(1, parsed.ambientVolume)) : DEFAULT_PREFS.ambientVolume,
+      typingSound: parsed.typingSound ?? DEFAULT_PREFS.typingSound,
+      typingVolume:
+        typeof parsed.typingVolume === "number" ? Math.max(0, Math.min(1, parsed.typingVolume)) : DEFAULT_PREFS.typingVolume,
     };
   } catch {
     return DEFAULT_PREFS;

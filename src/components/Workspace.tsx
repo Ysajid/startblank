@@ -14,17 +14,27 @@ import { FileTree } from "./FileTree";
 import { ProfilePage } from "./ProfilePage";
 import { AssistantPanel, type Conversation } from "./AssistantPanel";
 import { BetaBadge } from "./BetaBadge";
+import { BlankControls } from "./BlankMode";
 import { MirrorLogo } from "./MirrorLogo";
-import { dropNoteStyles, moveNoteStyles, readNoteStyles, readProfile, saveNoteStyles, type NoteStyles } from "../lib/profile";
+import {
+  dropNoteStyles,
+  moveNoteStyles,
+  readDailyFolder,
+  readNoteStyles,
+  readProfile,
+  saveNoteStyles,
+  todayName,
+  type NoteStyles,
+} from "../lib/profile";
 import { chat, nudgePrompt } from "../lib/assistant";
 import { parseNudges } from "../lib/editor/nudges";
 import { shorten, type MirrorComment } from "../lib/comments";
 import type { EditorControl } from "./NoteEditor";
-import { FontSwitch } from "./FontSwitch";
+import { DisplayMenu } from "./DisplayMenu";
 import { FONT_CLASS } from "../fonts";
 import { PublishPanel } from "./PublishPanel";
+import { NoteToolbar } from "./NoteToolbar";
 import { QuickSwitcher } from "./QuickSwitcher";
-import { ThemeSwitch } from "./ThemeSwitch";
 import { Wordmark } from "./Wordmark";
 
 // The editor (CodeMirror) is most of the app's weight; load it only when a
@@ -72,10 +82,10 @@ export function Workspace({ session }: { session: Session }) {
   const { vault, snapshot } = useVault(userId);
   const { notes, folders, versions, status, notice } = snapshot;
 
-  // A note's link (#note=…) wins over the note that was open last time.
-  const [selected, setSelected] = useState<string | null>(
-    () => readNoteHash() ?? localStorage.getItem(lastNoteKey(userId))
-  );
+  // A note's link (#note=…) opens that note; otherwise the app opens on
+  // today's daily note (see openToday), like Obsidian's daily notes.
+  const [selected, setSelected] = useState<string | null>(() => readNoteHash());
+  const openedToday = useRef(false);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const [reveal, setReveal] = useState<{ path: string } | null>(() => {
@@ -96,6 +106,14 @@ export function Workspace({ session }: { session: Session }) {
   const [font, setFont] = useState<FontName>(() => loadPrefs().font);
   const [showPasted, setShowPasted] = useState(() => loadPrefs().showPasted);
   const [showToc, setShowToc] = useState(() => loadPrefs().showToc);
+  // Blank mode: the open note alone on the page, with optional sounds.
+  const [blank, setBlank] = useState(false);
+  const blankRef = useRef(blank);
+  blankRef.current = blank;
+  const [ambient, setAmbient] = useState(() => loadPrefs().ambient);
+  const [ambientVolume, setAmbientVolume] = useState(() => loadPrefs().ambientVolume);
+  const [typingSound, setTypingSound] = useState(() => loadPrefs().typingSound);
+  const [typingVolume, setTypingVolume] = useState(() => loadPrefs().typingVolume);
   const [detailsOpen, setDetailsOpen] = useState(() => window.innerWidth >= 1024);
   // The right-hand panel shows Details or the assistant, not both.
   const [assistantOpen, setAssistantOpen] = useState(false);
@@ -109,11 +127,17 @@ export function Workspace({ session }: { session: Session }) {
   const nudgeAbort = useRef<AbortController | null>(null);
   const [assistantChats, setAssistantChats] = useState<Record<string, Conversation>>({});
   const styles = useMemo(() => readProfile(session.user).styles, [session.user]);
+  const dailyFolder = useMemo(() => readDailyFolder(session.user), [session.user]);
   const [noteStyles, setNoteStyles] = useState<NoteStyles>(() => readNoteStyles(session.user));
   // The latest map, for changes made from async callbacks (renames).
   const noteStylesRef = useRef(noteStyles);
   const editorControl = useRef<EditorControl | null>(null);
   const articleRef = useRef<HTMLElement>(null);
+  // The note's title and options stay at the top while it scrolls.
+  const stickSentinel = useRef<HTMLDivElement>(null);
+  const stickyHeader = useRef<HTMLDivElement>(null);
+  const [headerStuck, setHeaderStuck] = useState(false);
+  const stickyHeight = useCallback(() => stickyHeader.current?.offsetHeight ?? 0, []);
   const [error, setError] = useState<string | null>(null);
   const importedDraft = useRef(false);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -127,18 +151,26 @@ export function Workspace({ session }: { session: Session }) {
   // time, as a card at the bottom of the screen.
   const marginWide = mainWidth >= 480 + MARGIN + 48;
   const loaded = status !== "loading";
+  const blankOn = blank && page === "notes" && note !== undefined;
+
+  // Lets the stylesheet hide what extensions put over the page (index.css).
+  useEffect(() => {
+    document.documentElement.classList.toggle("blank", blankOn);
+    return () => document.documentElement.classList.remove("blank");
+  }, [blankOn]);
+
+  // Blank mode belongs to a note on screen; without one, it ends.
+  useEffect(() => {
+    if (blank && (page !== "notes" || !selected)) setBlank(false);
+  }, [blank, page, selected]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
   useEffect(() => {
-    savePrefs({ theme, font, showPasted, showToc });
-  }, [theme, font, showPasted, showToc]);
-
-  useEffect(() => {
-    if (selected) localStorage.setItem(lastNoteKey(userId), selected);
-  }, [selected, userId]);
+    savePrefs({ theme, font, showPasted, showToc, ambient, ambientVolume, typingSound, typingVolume });
+  }, [theme, font, showPasted, showToc, ambient, ambientVolume, typingSound, typingVolume]);
 
   // A note can vanish under us (deleted or renamed on another device), or a
   // link can point at one that isn't there.
@@ -192,6 +224,22 @@ export function Workspace({ session }: { session: Session }) {
     [vault, open, guest]
   );
 
+  // Today's note, in the daily notes folder (the top level for guests, who
+  // have no folders); made empty if there isn't one yet.
+  const todayPath = () => join(guest ? "" : dailyFolder, `${todayName()}${NOTE_EXT}`);
+  const openToday = useCallback(() => {
+    const path = join(guest ? "" : dailyFolder, `${todayName()}${NOTE_EXT}`);
+    open(vault.pathExists(path) ? path : vault.createNote(path));
+  }, [vault, open, guest, dailyFolder]);
+
+  // Opening the app lands on today's note, unless a link named another.
+  // Waits for the vault's list, so an existing note isn't made twice.
+  useEffect(() => {
+    if (!loaded || openedToday.current) return;
+    openedToday.current = true;
+    if (!readNoteHash() && window.location.hash !== PROFILE_HASH) openToday();
+  }, [loaded, openToday]);
+
   // Carry over a draft written in the old single-page version of the app,
   // keeping its hand-writing record.
   useEffect(() => {
@@ -211,6 +259,15 @@ export function Workspace({ session }: { session: Session }) {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
+      if (mod && event.key === ".") {
+        // Ctrl/Cmd+. : in and out of Blank mode.
+        if (!selectedRef.current) return;
+        event.preventDefault();
+        enterBlank(!blankRef.current);
+        return;
+      }
+      // Blank mode leaves only the writing: no switcher, reading view or Mirror.
+      if (blankRef.current) return;
       if (mod && event.key.toLowerCase() === "o") {
         event.preventDefault();
         setSwitcherOpen(true);
@@ -269,6 +326,18 @@ export function Workspace({ session }: { session: Session }) {
     );
   }
 
+  function enterBlank(on: boolean) {
+    if (on) {
+      nudgeAbort.current?.abort();
+      editorControl.current?.nudge(null);
+      setReading(false);
+      setPage("notes");
+    }
+    setBlank(on);
+    // The button that was clicked goes away with the chrome; keep writing.
+    requestAnimationFrame(() => editorControl.current?.focus());
+  }
+
   function addComment(path: string, comment: MirrorComment) {
     setComments((all) => ({ ...all, [path]: [...(all[path] ?? []), comment] }));
   }
@@ -298,6 +367,18 @@ export function Workspace({ session }: { session: Session }) {
     const kind = comment.kind === "question" ? "question" : "suggestion";
     setReplyDraft({ id: Date.now(), text: `About your ${kind} “${shorten(comment.text, 60)}”: ` });
   }
+
+  useEffect(() => {
+    const sentinel = stickSentinel.current;
+    const main = mainRef.current;
+    if (!sentinel || !main) {
+      setHeaderStuck(false);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => setHeaderStuck(!entry.isIntersecting), { root: main });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [selected, blankOn, note !== undefined, page]);
 
   useEffect(() => {
     const main = mainRef.current;
@@ -538,7 +619,13 @@ export function Workspace({ session }: { session: Session }) {
   // Contents entries go to the heading in whichever view is showing.
   function jumpToHeading(heading: Heading, index: number) {
     if (reading) {
-      articleRef.current?.querySelectorAll("h1, h2, h3, h4, h5, h6")[index]?.scrollIntoView({ block: "start" });
+      const target = articleRef.current?.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")[index];
+      const main = mainRef.current;
+      if (target && main) {
+        // Below the stuck title, not under it.
+        const top = target.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+        main.scrollTo({ top: top - stickyHeight() - 16 });
+      }
     } else {
       editorControl.current?.jumpTo(heading.from);
     }
@@ -547,6 +634,7 @@ export function Workspace({ session }: { session: Session }) {
 
   return (
     <div className="flex h-screen flex-col">
+      {blankOn ? null : (
       <header className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--rule)] px-4 py-3 sm:px-6">
         <div className="flex min-w-0 items-center gap-4">
           <button
@@ -558,27 +646,29 @@ export function Workspace({ session }: { session: Session }) {
           >
             {sidebarOpen ? "Hide" : "Notes"}
           </button>
-          <Wordmark />
+          <button
+            type="button"
+            onClick={openToday}
+            aria-pressed={page === "notes" && selected === todayPath()}
+            title={`Open today's note (${todayName()}) in ${guest || !dailyFolder ? "the vault" : `“${dailyFolder}”`}`}
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[13px] leading-none transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] ${
+              page === "notes" && selected === todayPath()
+                ? "border-[var(--accent)] text-[var(--accent)]"
+                : "border-[var(--rule)] text-[var(--fg)] hover:border-[var(--fg-muted)]"
+            }`}
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3.5" y="5" width="17" height="15" rx="2" />
+              <path d="M3.5 10h17M8 3v4M16 3v4" />
+            </svg>
+            Today
+          </button>
         </div>
         <div className="flex items-center gap-4 sm:gap-6">
           <span className="hidden font-write-mono text-[10px] uppercase tracking-wide text-[var(--fg-muted)] sm:inline">
             {SYNC_LABEL[status]}
           </span>
-          <div className="hidden items-center gap-6 lg:flex">
-            <FontSwitch value={font} onChange={setFont} />
-            <div className="h-4 w-px bg-[var(--rule)]" />
-            <ThemeSwitch value={theme} onChange={setTheme} />
-            <div className="h-4 w-px bg-[var(--rule)]" />
-          </div>
-          {note && !guest && page === "notes" ? (
-            <button
-              type="button"
-              onClick={() => setPublishOpen(true)}
-              className="rounded-sm border border-[var(--fg)] px-3 py-1.5 font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
-            >
-              Publish
-            </button>
-          ) : null}
+          <DisplayMenu font={font} onFont={setFont} theme={theme} onTheme={setTheme} buttonClassName={headerButton} />
           <button
             type="button"
             onClick={page === "profile" ? closeProfile : openProfile}
@@ -592,8 +682,9 @@ export function Workspace({ session }: { session: Session }) {
           </button>
         </div>
       </header>
+      )}
 
-      {notice || error ? (
+      {(notice || error) && !blankOn ? (
         <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--rule)] bg-[var(--surface)] px-6 py-2 text-[13px] text-[var(--fg)]">
           <span>{error ?? notice}</span>
           <button
@@ -623,7 +714,7 @@ export function Workspace({ session }: { session: Session }) {
           />
         ) : (
           <>
-        {sidebarOpen ? (
+        {sidebarOpen && !blankOn ? (
           <aside className="flex w-full shrink-0 flex-col border-r border-[var(--rule)] bg-[var(--surface)] md:w-72">
             <div className="flex flex-col gap-3 border-b border-[var(--rule)] p-3">
               <input
@@ -709,68 +800,73 @@ export function Workspace({ session }: { session: Session }) {
                 />
               )}
             </nav>
-            <div className="flex flex-col gap-3 border-t border-[var(--rule)] p-3 lg:hidden">
-              <FontSwitch value={font} onChange={setFont} />
-              <ThemeSwitch value={theme} onChange={setTheme} />
+            <div className="border-t border-[var(--rule)] px-4 py-3">
+              <Wordmark />
             </div>
           </aside>
         ) : null}
 
         <main
           ref={mainRef}
-          className={`min-w-0 flex-1 overflow-auto ${sidebarOpen ? "hidden md:block" : "block"}`}
+          className={`min-w-0 flex-1 overflow-auto ${blankOn ? "blank-mode block" : sidebarOpen ? "hidden md:block" : "block"}`}
         >
           {note && selected ? (
             <div
-              className="mx-auto flex min-h-full max-w-[720px] flex-col px-6 pt-10"
+              className={`mx-auto flex min-h-full max-w-[720px] flex-col px-6 ${blankOn ? "pt-[18vh]" : "pt-10"}`}
               // A column for Mirror's comments to the right of the text.
-              style={noteComments.length > 0 && marginWide ? { maxWidth: 720 + MARGIN, paddingRight: 24 + MARGIN } : undefined}
+              style={noteComments.length > 0 && marginWide && !blankOn ? { maxWidth: 720 + MARGIN, paddingRight: 24 + MARGIN } : undefined}
             >
-              <div className="flex items-center justify-between gap-4">
-                <input
-                  key={selected}
-                  defaultValue={noteTitle(selected)}
-                  onBlur={(e) => renameFromTitle(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                  aria-label="Note title"
-                  className={`${FONT_CLASS[font]} min-w-0 flex-1 border-none bg-transparent text-2xl text-[var(--fg)] focus:outline-none`}
-                />
-                <div className="flex shrink-0 items-center gap-4">
-                  <button type="button" className={headerButton} onClick={locate} title="Show in the sidebar">
-                    Locate
-                  </button>
-                  <button type="button" className={headerButton} onClick={copyLink} title={noteUrl(selected)}>
-                    {linkCopied ? "Copied" : "Link"}
-                  </button>
-                  <button
-                    type="button"
-                    className={headerButton}
-                    onClick={() => {
-                      setDetailsOpen((o) => !o);
-                      setAssistantOpen(false);
-                    }}
-                    aria-expanded={detailsOpen && !assistantOpen}
-                    title="Stats and contents"
-                  >
-                    Details
-                  </button>
-                  <button type="button" className={headerButton} onClick={() => setReading((r) => !r)}>
-                    {reading ? "Write" : "Read"}
-                  </button>
-                </div>
-              </div>
+              {blankOn ? null : (
+              <>
               <button
                 type="button"
                 onClick={locate}
                 title="Show in the sidebar"
-                className="mt-1 self-start font-write-mono text-[11px] text-[var(--fg-muted)] hover:text-[var(--accent)]"
+                className="self-start rounded-sm font-write-mono text-[12px] text-[var(--fg-muted)] underline-offset-4 hover:text-[var(--accent)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
                 {parentOf(selected) ? parentOf(selected).split("/").join(" / ") : "Vault"} / {noteTitle(selected)}
               </button>
+              {/* Marks where the title starts: once it scrolls past, the
+                  title and options are stuck to the top (see headerStuck). */}
+              <div ref={stickSentinel} aria-hidden="true" />
+              <div
+                ref={stickyHeader}
+                className={`sticky top-0 z-[5] -mx-6 bg-[var(--bg)] px-6 transition-shadow ${
+                  headerStuck ? "shadow-[0_1px_0_var(--rule)]" : ""
+                }`}
+              >
+              <input
+                key={selected}
+                defaultValue={noteTitle(selected)}
+                onBlur={(e) => renameFromTitle(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.currentTarget.blur();
+                }}
+                aria-label="Note title"
+                className={`${FONT_CLASS[font]} w-full border-none bg-transparent text-[var(--fg)] transition-[font-size,padding] duration-200 focus:outline-none ${
+                  headerStuck ? "pt-3 text-xl" : "pt-2 text-3xl"
+                }`}
+              />
+              <div className={`border-b border-[var(--rule)] ${headerStuck ? "mt-2 border-transparent pb-2" : "mt-4 pb-3"}`}>
+                <NoteToolbar
+                  reading={reading}
+                  onReading={setReading}
+                  onBlank={() => enterBlank(true)}
+                  linkCopied={linkCopied}
+                  linkTitle={`Copy this note's link: ${noteUrl(selected)}`}
+                  onCopyLink={copyLink}
+                  detailsOpen={detailsOpen && !assistantOpen}
+                  onDetails={() => {
+                    setDetailsOpen((o) => !(o && !assistantOpen));
+                    setAssistantOpen(false);
+                  }}
+                />
+              </div>
+              </div>
+              </>
+              )}
 
-              <div className="mt-8 flex-1">
+              <div className={blankOn ? "flex-1" : "mt-8 flex-1"}>
                 {reading ? (
                   <article
                     ref={articleRef}
@@ -794,7 +890,9 @@ export function Workspace({ session }: { session: Session }) {
                       showPasted={showPasted}
                       paths={paths}
                       controlRef={editorControl}
-                      comments={noteComments}
+                      comments={blankOn ? NO_COMMENTS : noteComments}
+                      quiet={blankOn}
+                      topInset={blankOn ? undefined : stickyHeight}
                       activeComment={activeComment}
                       wideMargin={marginWide}
                       onActivateComment={setActiveComment}
@@ -807,6 +905,7 @@ export function Workspace({ session }: { session: Session }) {
                 )}
               </div>
 
+              {blankOn ? null : (
               <section className="mt-12 border-t border-[var(--rule)] py-6">
                 <h2 className="font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]">
                   Linked mentions · {backlinks.length}
@@ -827,6 +926,7 @@ export function Workspace({ session }: { session: Session }) {
                   </ul>
                 ) : null}
               </section>
+              )}
 
             </div>
           ) : listed ? (
@@ -855,7 +955,7 @@ export function Workspace({ session }: { session: Session }) {
               ) : null}
             </div>
           )}
-          {note && selected && !guest && !assistantOpen ? (
+          {note && selected && !guest && !assistantOpen && !blankOn ? (
             // Reflect: floats at the bottom right of the note while it
             // scrolls (sticky, with no height of its own).
             <div className="pointer-events-none sticky bottom-0 z-10 h-0">
@@ -877,7 +977,7 @@ export function Workspace({ session }: { session: Session }) {
           ) : null}
         </main>
 
-        {note && selected && assistantOpen && !guest ? (
+        {blankOn ? null : note && selected && assistantOpen && !guest ? (
           <AssistantPanel
             path={selected}
             getBody={() => note.body}
@@ -941,6 +1041,21 @@ export function Workspace({ session }: { session: Session }) {
               </button>
             </section>
 
+            {guest ? null : (
+              <section className="border-b border-[var(--rule)] p-5">
+                <button
+                  type="button"
+                  onClick={() => setPublishOpen(true)}
+                  className="w-full rounded-sm border border-[var(--fg)] px-3 py-1.5 font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  Publish
+                </button>
+                <p className="mt-2 text-[12px] leading-relaxed text-[var(--fg-muted)]">
+                  Share a read-only page of this note.
+                </p>
+              </section>
+            )}
+
             <section className="p-5">
               <div className="flex items-center justify-between">
                 <h2 className="font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]">Contents</h2>
@@ -982,6 +1097,21 @@ export function Workspace({ session }: { session: Session }) {
           </>
         )}
       </div>
+
+      {blankOn ? (
+        <BlankControls
+          sound={ambient}
+          onSound={setAmbient}
+          volume={ambientVolume}
+          onVolume={setAmbientVolume}
+          typingSound={typingSound}
+          onTypingSound={setTypingSound}
+          typingVolume={typingVolume}
+          onTypingVolume={setTypingVolume}
+          words={wordCount}
+          onExit={() => enterBlank(false)}
+        />
+      ) : null}
 
       {switcherOpen ? (
         <QuickSwitcher
