@@ -1,9 +1,7 @@
-// Users' Anthropic API keys at rest: AES-256-GCM under a server secret
+// Users' AI platform API keys at rest: AES-256-GCM under a server secret
 // (ASSISTANT_KEY_SECRET, 32 random bytes in base64), with the owner's id as
 // additional data so a ciphertext only opens for the account it was made
 // for. WebCrypto only, so it runs in Deno and in the app's tests alike.
-
-export const KEY_PATTERN = /^sk-ant-[A-Za-z0-9_-]{20,300}$/;
 
 function toB64(bytes: Uint8Array): string {
   let s = "";

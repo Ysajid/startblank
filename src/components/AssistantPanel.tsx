@@ -5,13 +5,16 @@ import {
   chat,
   formatTokens,
   NO_USAGE,
-  getKeyHint,
+  getActiveKey,
+  providerById,
   listPrompts,
   type AssistantEvent,
   type SavedPrompt,
+  type SavedKey,
   type Usage,
 } from "../lib/assistant";
 import { defaultStylesBesides, type WritingStyle } from "../lib/profile";
+import { rolePrompts } from "../../supabase/functions/assistant/styles";
 import { renderMarkdown } from "../lib/wikilinks";
 import { commentId, shorten, type MirrorComment } from "../lib/comments";
 import type { EditorControl } from "./NoteEditor";
@@ -23,6 +26,9 @@ const smallButton =
 const labelClass = "font-write-mono text-[10px] uppercase tracking-wide text-[var(--fg-muted)]";
 const fieldClass =
   "w-full border border-[var(--rule)] bg-transparent px-2 py-1.5 text-[13px] text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none";
+// The note's role prompts stand apart from the general ones.
+const roleChipClass =
+  "rounded-sm border border-[var(--accent)] px-2 py-1 text-left text-[12px] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-40";
 const chipClass =
   "rounded-sm border border-[var(--rule)] px-2 py-1 text-left text-[12px] text-[var(--fg)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40";
 
@@ -116,7 +122,7 @@ export function AssistantPanel({
   // Text to start the message box with (replying to a margin comment).
   draft?: { id: number; text: string } | null;
 }) {
-  const [keyHint, setKeyHint] = useState<string | null | undefined>(undefined);
+  const [activeKey, setActiveKey] = useState<SavedKey | null | undefined>(undefined);
   const [saved, setSaved] = useState<SavedPrompt[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -128,7 +134,7 @@ export function AssistantPanel({
     setConvos((all) => ({ ...all, [p]: fn(all[p] ?? empty()) }));
 
   useEffect(() => {
-    getKeyHint().then(setKeyHint, () => setKeyHint(null));
+    getActiveKey().then(setActiveKey, () => setActiveKey(null));
     listPrompts().then(setSaved, () => setSaved([]));
   }, []);
 
@@ -238,6 +244,8 @@ export function AssistantPanel({
   }
 
   const hasAim = convo.goal.trim() !== "" || style !== "";
+  // Prompts for the role the note is written in (its style).
+  const forRole = rolePrompts(style);
 
   return (
     <aside className="fixed inset-y-0 right-0 z-10 flex w-[min(360px,100%)] flex-col border-l border-[var(--rule)] bg-[var(--surface)] lg:static lg:z-auto lg:w-80 lg:shrink-0">
@@ -262,10 +270,10 @@ export function AssistantPanel({
         </div>
       </div>
 
-      {keyHint === undefined ? null : keyHint === null ? (
+      {activeKey === undefined ? null : activeKey === null ? (
         <div className="flex flex-col items-start gap-3 p-4">
           <p className="text-[13px] leading-relaxed text-[var(--fg)]">
-            Mirror reflects your writing back: it asks questions and suggests changes, and never writes for you. It runs on your own Anthropic API key.
+            Mirror reflects your writing back: it asks questions and suggests changes, and never writes for you. It runs on your own API key for an AI platform: Anthropic, OpenAI, Google Gemini, OpenRouter, OpenCode Zen or another.
           </p>
           <button type="button" className={smallButton} onClick={onOpenProfile}>
             Add your key on Profile →
@@ -359,6 +367,25 @@ export function AssistantPanel({
           </div>
 
           <div className="flex flex-col gap-3 border-t border-[var(--rule)] p-4">
+            {forRole.length > 0 ? (
+              <div className="flex flex-col gap-1.5" role="group" aria-label={`Prompts for ${style}`}>
+                <span className={labelClass}>For the {style.toLowerCase()}</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {forRole.map((p) => (
+                    <button
+                      key={p.name}
+                      type="button"
+                      className={roleChipClass}
+                      disabled={busy}
+                      title={p.prompt}
+                      onClick={() => send(p.prompt, p.name)}
+                    >
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
             <div className="flex flex-wrap gap-1.5">
               {BUILT_IN_PROMPTS.map((p) => (
                 <button
@@ -405,10 +432,10 @@ export function AssistantPanel({
               )}
             </div>
             <span className="text-[10px] text-[var(--fg-muted)]">
-              Uses your Anthropic key ({keyHint}).
+              Uses your {providerById(activeKey.provider)?.name} key ({activeKey.hint}){activeKey.model ? ` with ${activeKey.model}` : ""}.
               {convo.usage && convo.usage.input + convo.usage.cacheRead + convo.usage.cacheWrite > 0 ? (
                 <span
-                  title={`This chat so far: ${convo.usage.input.toLocaleString()} new input, ${convo.usage.cacheWrite.toLocaleString()} written to cache, ${convo.usage.cacheRead.toLocaleString()} read from cache (billed at a tenth), ${convo.usage.output.toLocaleString()} output tokens.`}
+                  title={`This chat so far: ${convo.usage.input.toLocaleString()} new input, ${convo.usage.cacheWrite.toLocaleString()} written to cache, ${convo.usage.cacheRead.toLocaleString()} read from cache (billed at a discount), ${convo.usage.output.toLocaleString()} output tokens.`}
                 >
                   {" "}
                   This chat: {formatTokens(convo.usage.input + convo.usage.cacheWrite + convo.usage.cacheRead)} in (

@@ -1,13 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import {
   addPrompt,
   BUILT_IN_PROMPTS,
   deletePrompt,
-  getKeyHint,
+  listKeys,
+  listModels,
   listPrompts,
+  providerById,
+  PROVIDERS,
   removeKey,
   saveKey,
   updatePrompt,
+  switchProvider,
+  type ProviderId,
+  type SavedKey,
   type SavedPrompt,
 } from "../lib/assistant";
 
@@ -17,25 +23,52 @@ const smallButton =
   "font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-40";
 const labelClass = "font-write-mono text-[11px] uppercase tracking-wide text-[var(--fg-muted)]";
 
-function ApiKey() {
-  const [hint, setHint] = useState<string | null | undefined>(undefined);
-  const [draft, setDraft] = useState("");
+function KeyForm({ saved, onSaved }: { saved: SavedKey[]; onSaved: () => Promise<void> }) {
+  const [providerId, setProviderId] = useState<ProviderId>(saved[0]?.provider ?? "anthropic");
+  const provider = providerById(providerId)!;
+  const existing = saved.find((k) => k.provider === providerId);
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(existing?.model ?? "");
+  const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? "");
+  const [models, setModels] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const needsModel = providerId !== "anthropic";
+  const valid = key.trim() !== "" && (!needsModel || model.trim() !== "") && (providerId !== "custom" || baseUrl.trim() !== "");
 
-  useEffect(() => {
-    getKeyHint().then(setHint, (e) => {
-      setHint(null);
-      setError(e.message);
-    });
-  }, []);
+  function pick(id: ProviderId) {
+    const prior = saved.find((k) => k.provider === id);
+    setProviderId(id);
+    setModel(prior?.model ?? "");
+    setBaseUrl(prior?.baseUrl ?? "");
+    setModels([]);
+    setError(null);
+  }
+
+  // Suggestions from the platform, once there's a key to ask with.
+  function suggest() {
+    if (!needsModel || (!key.trim() && !existing) || (providerId === "custom" && !baseUrl.trim())) return;
+    const asked = providerId;
+    listModels({ provider: providerId, key: key.trim() || undefined, baseUrl: baseUrl.trim() || undefined }).then(
+      (ids) => setModels((m) => (asked === providerId ? ids : m)),
+      () => {}
+    );
+  }
+
+  useEffect(suggest, [providerId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     setBusy(true);
     setError(null);
     try {
-      setHint(await saveKey(draft));
-      setDraft("");
+      await saveKey({
+        provider: providerId,
+        key,
+        model: needsModel ? model : undefined,
+        baseUrl: providerId === "custom" ? baseUrl : undefined,
+      });
+      setKey("");
+      await onSaved();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't save the key.");
     } finally {
@@ -43,52 +76,151 @@ function ApiKey() {
     }
   }
 
-  async function remove() {
-    if (!window.confirm("Remove your API key? Mirror stops working until you add one again.")) return;
+  const onEnter = (e: KeyboardEvent) => e.key === "Enter" && valid && !busy && save();
+
+  return (
+    <div className="flex flex-col gap-2">
+      <select
+        value={providerId}
+        aria-label="AI platform"
+        onChange={(e) => pick(e.target.value as ProviderId)}
+        className={`${inputClass} bg-[var(--surface)]`}
+      >
+        {PROVIDERS.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name}
+            {saved.some((k) => k.provider === p.id) ? " (saved)" : ""}
+          </option>
+        ))}
+      </select>
+      {providerId === "custom" ? (
+        <input
+          value={baseUrl}
+          placeholder="Base URL, e.g. https://api.groq.com/openai/v1"
+          aria-label="Base URL"
+          onChange={(e) => setBaseUrl(e.target.value)}
+          onBlur={suggest}
+          onKeyDown={onEnter}
+          className={inputClass}
+        />
+      ) : null}
+      <input
+        type="password"
+        value={key}
+        autoComplete="off"
+        placeholder={existing ? `Replace ${existing.hint} with a new key` : provider.keyPlaceholder}
+        aria-label={`${provider.name} API key`}
+        onChange={(e) => setKey(e.target.value)}
+        onBlur={suggest}
+        onKeyDown={onEnter}
+        className={inputClass}
+      />
+      {needsModel ? (
+        <>
+          <input
+            value={model}
+            list="assistant-models"
+            maxLength={200}
+            spellCheck={false}
+            placeholder={`Model, e.g. ${provider.modelExample}`}
+            aria-label="Model"
+            onChange={(e) => setModel(e.target.value)}
+            onKeyDown={onEnter}
+            className={inputClass}
+          />
+          <datalist id="assistant-models">
+            {models.map((m) => (
+              <option key={m} value={m} />
+            ))}
+          </datalist>
+        </>
+      ) : null}
+      <div className="flex items-center gap-4">
+        <button type="button" className={smallButton} disabled={busy || !valid} onClick={save}>
+          {busy ? "Checking…" : existing ? "Save and use" : "+ Add and use"}
+        </button>
+      </div>
+      <p className="text-[12px] leading-relaxed text-[var(--fg-muted)]">
+        {provider.note ? `${provider.note} ` : ""}
+        {provider.keyUrl ? `Get a key at ${provider.keyUrl.replace(/^https:\/\//, "")}. ` : ""}
+        It's checked with {provider.id === "custom" ? "the endpoint" : provider.name}, stored encrypted, and never shown
+        again; usage is billed to your account there. Your notes are sent to it only when you ask Mirror something.
+      </p>
+      {error ? <p className="text-[13px] text-[var(--accent)]">{error}</p> : null}
+    </div>
+  );
+}
+
+function ApiKeys() {
+  const [keys, setKeys] = useState<SavedKey[] | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = () => listKeys().then(setKeys);
+
+  useEffect(() => {
+    reload().catch((e) => {
+      setKeys([]);
+      setError(e.message);
+    });
+  }, []);
+
+  async function act(fn: () => Promise<void>, failure: string) {
     setBusy(true);
     setError(null);
     try {
-      await removeKey();
-      setHint(null);
+      await fn();
+      await reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Couldn't remove the key.");
+      setError(e instanceof Error ? e.message : failure);
     } finally {
       setBusy(false);
     }
   }
 
+  function remove(k: SavedKey) {
+    const name = providerById(k.provider)!.name;
+    const last = keys?.length === 1;
+    if (!window.confirm(`Remove your ${name} key?${last ? " Mirror stops working until you add one again." : ""}`)) return;
+    act(() => removeKey(k.provider), "Couldn't remove the key.");
+  }
+
   return (
     <div className="flex flex-col gap-3">
-      <span className={labelClass}>Anthropic API key</span>
-      {hint ? (
-        <div className="flex items-center justify-between gap-4">
-          <code className="font-write-mono text-[13px] text-[var(--fg)]">sk-ant-{hint}</code>
-          <button type="button" className={smallButton} disabled={busy} onClick={remove}>
-            Remove
-          </button>
-        </div>
+      <span className={labelClass}>AI platform</span>
+      {keys && keys.length > 0 ? (
+        <ul className="flex flex-col divide-y divide-[var(--rule)] border-y border-[var(--rule)]">
+          {keys.map((k) => (
+            <li key={k.provider} className="flex items-center justify-between gap-4 py-3">
+              <div className="min-w-0">
+                <div className="truncate text-[14px] text-[var(--fg)]">
+                  {providerById(k.provider)!.name}
+                  {k.active ? <span className="ml-2 font-write-mono text-[11px] uppercase text-[var(--accent)]">In use</span> : null}
+                </div>
+                <div className="truncate font-write-mono text-[12px] text-[var(--fg-muted)]">
+                  {[k.model, k.baseUrl, k.hint].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              <div className="flex shrink-0 gap-3">
+                {k.active ? null : (
+                  <button
+                    type="button"
+                    className={smallButton}
+                    disabled={busy}
+                    onClick={() => act(() => switchProvider(k.provider), "Couldn't switch.")}
+                  >
+                    Use
+                  </button>
+                )}
+                <button type="button" className={smallButton} disabled={busy} onClick={() => remove(k)}>
+                  Remove
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
       ) : null}
-      {hint === undefined ? null : (
-        <div className="flex items-center gap-3">
-          <input
-            type="password"
-            value={draft}
-            autoComplete="off"
-            placeholder={hint ? "Replace with a new key" : "sk-ant-…"}
-            aria-label="Anthropic API key"
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && draft.trim() && !busy && save()}
-            className={inputClass}
-          />
-          <button type="button" className={`${smallButton} shrink-0`} disabled={busy || !draft.trim()} onClick={save}>
-            {busy ? "Checking…" : "Save"}
-          </button>
-        </div>
-      )}
-      <p className="text-[12px] leading-relaxed text-[var(--fg-muted)]">
-        Get one at console.anthropic.com. It's checked with Anthropic, stored encrypted, and never shown again; usage is
-        billed to your Anthropic account. Your notes are sent to Anthropic only when you ask Mirror something.
-      </p>
+      {keys === undefined ? null : <KeyForm key={keys.length} saved={keys} onSaved={reload} />}
       {error ? <p className="text-[13px] text-[var(--accent)]">{error}</p> : null}
     </div>
   );
@@ -234,7 +366,7 @@ function Prompts() {
 export function AssistantSettings() {
   return (
     <div className="flex flex-col gap-8">
-      <ApiKey />
+      <ApiKeys />
       <Prompts />
     </div>
   );

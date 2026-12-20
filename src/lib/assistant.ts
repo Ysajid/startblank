@@ -1,9 +1,13 @@
 import { supabase } from "./supabase";
+import { providerById, PROVIDERS, type Provider, type ProviderId } from "../../supabase/functions/assistant/providers";
 
 // The in-app assistant (supabase/functions/assistant): a thinking partner
 // that reads the vault, asks questions and suggests changes, and never
-// writes. It runs on the user's own Anthropic API key, which the function
-// stores encrypted; the app only ever sees its last four characters.
+// writes. It runs on the user's own API key for an AI platform of their
+// choosing (one key per platform), which the function stores encrypted;
+// the app only ever sees its last four characters.
+
+export { PROVIDERS, providerById, type Provider, type ProviderId };
 
 export interface Suggestion {
   quote: string;
@@ -152,20 +156,59 @@ async function call(body: Record<string, unknown>, signal?: AbortSignal): Promis
   return res;
 }
 
-// "…a1B2" when a key is saved, null when not.
-export async function getKeyHint(): Promise<string | null> {
-  const { data, error } = await supabase.from("assistant_keys").select("key_hint").maybeSingle();
-  if (error) throw new Error(error.message);
-  return data?.key_hint ?? null;
+// A saved key, as the app may see it.
+export interface SavedKey {
+  provider: ProviderId;
+  hint: string; // "…a1B2"
+  model: string | null;
+  baseUrl: string | null;
+  active: boolean;
 }
 
-export async function saveKey(key: string): Promise<string> {
-  const res = await call({ action: "set_key", key: key.trim() });
+// Every saved key, the one in use first.
+export async function listKeys(): Promise<SavedKey[]> {
+  const { data, error } = await supabase
+    .from("assistant_keys")
+    .select("provider, key_hint, model, base_url, active, updated_at")
+    .order("active", { ascending: false })
+    .order("updated_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return data
+    .filter((r) => providerById(r.provider))
+    .map((r) => ({ provider: r.provider, hint: r.key_hint, model: r.model, baseUrl: r.base_url, active: r.active }));
+}
+
+// The key Mirror uses, or null when none is saved.
+export async function getActiveKey(): Promise<SavedKey | null> {
+  return (await listKeys())[0] ?? null;
+}
+
+// Checks the key with the platform, saves it and makes it the one in use.
+export async function saveKey(opts: { provider: ProviderId; key: string; model?: string; baseUrl?: string }): Promise<string> {
+  const res = await call({
+    action: "set_key",
+    provider: opts.provider,
+    key: opts.key.trim(),
+    model: opts.model?.trim(),
+    baseUrl: opts.baseUrl?.trim(),
+  });
   return (await res.json()).hint;
 }
 
-export async function removeKey(): Promise<void> {
-  await call({ action: "delete_key" });
+export async function switchProvider(provider: ProviderId): Promise<void> {
+  await call({ action: "use_provider", provider });
+}
+
+export async function removeKey(provider: ProviderId): Promise<void> {
+  await call({ action: "delete_key", provider });
+}
+
+// Model ids the platform offers, for suggestions; empty when it won't say.
+// With no key given, the saved one is used.
+export async function listModels(opts: { provider: ProviderId; key?: string; baseUrl?: string }): Promise<string[]> {
+  const res = await call({ action: "models", provider: opts.provider, key: opts.key?.trim(), baseUrl: opts.baseUrl?.trim() });
+  const body = await res.json();
+  return Array.isArray(body?.models) ? body.models.filter((m: unknown): m is string => typeof m === "string") : [];
 }
 
 export async function listPrompts(): Promise<SavedPrompt[]> {
